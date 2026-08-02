@@ -1,0 +1,20 @@
+{
+  "_comment": "Golden reference values, committed to the repository. Mandelbrot has no published table equivalent to pi(x), so this small case is pinned instead. It was generated once by mandelbrot_impl.py and confirmed identical in the Rust implementation; benchmark.py re-checks both against it on every run, untimed and excluded from all reported timings. Regenerate only if the algorithm itself is intentionally changed.",
+  "mandelbrot": {
+    "width": 64,
+    "max_iter": 100,
+    "real_range": [
+      -2.0,
+      0.5
+    ],
+    "imag_range": [
+      -1.25,
+      1.25
+    ],
+    "escape_radius_squared": 4.0,
+    "total_iterations": 116006,
+    "generated_at": "2026-08-02T11:10:14+00:00",
+    "generated_by": "mandelbrot_impl.py on CPython 3.12.3",
+    "confirmed_by_native": true
+  }
+}

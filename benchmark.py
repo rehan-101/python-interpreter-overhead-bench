@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Benchmark harness: pure-Python vs native (Rust/PyO3) prime counting.
+"""Benchmark harness: pure Python vs native (Rust/PyO3) on two CPU-bound tasks.
 
-Measures the same trial-division algorithm implemented twice -- once in pure
-Python, once in Rust -- on the N chosen by ``calibrate.py``. Correctness is
-asserted before any timing is reported: the two implementations must agree with
-each other, and must agree with the published pi(N) when N is a value for which
-pi(N) is tabulated here.
+Each workload defined in ``workloads.py`` is measured the same way: the same
+algorithm implemented twice -- once in pure Python, once in Rust -- at the size
+chosen by ``calibrate.py``. Correctness is asserted before any timing is
+reported: the two implementations must agree with each other, and must agree
+with a value fixed outside the timing path (a published pi(x) for primes, a
+committed golden value for Mandelbrot).
 
-Timing policy: ``time.perf_counter`` only, 3 timed runs of pure Python and 7 of
-the native extension, headline figure is the *median* of each. Min and max are
-printed as well, so a reader can see the spread rather than a chosen best run.
+Timing policy, unchanged from the single-workload version: ``time.perf_counter``
+exclusively, 3 timed runs of pure Python and 7 of the native extension per
+workload, headline figure is the *median* of each, min and max always printed
+alongside. Runs within a workload are interleaved so interference cannot land
+on one implementation only; the two workloads are run one after another and are
+never interleaved with each other.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -28,40 +33,35 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-import python_impl
+import workloads as workloads_module
+from workloads import WORKLOADS, Anchor, Workload
 
-try:
-    import native_primes
-except ImportError as exc:  # pragma: no cover - environment guard
+if not workloads_module.NATIVE_AVAILABLE:  # pragma: no cover - environment guard
     sys.stderr.write(
-        f"error: the native extension is not importable ({exc}).\n"
+        f"error: the native extension is not importable "
+        f"({workloads_module.NATIVE_IMPORT_ERROR}).\n"
         "       Build it first:  make setup\n"
     )
-    raise SystemExit(2) from exc
+    raise SystemExit(2)
+
+native_primes = workloads_module.native_primes
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
 RESULTS_DIR = ROOT / "results"
 
+RESULTS_SCHEMA_VERSION = 2
+
 PYTHON_REPS = 3
 NATIVE_REPS = 7
 
-#: Published values of pi(x), used as an external correctness reference.
-KNOWN_PI: Dict[int, int] = {
-    1_000_000: 78_498,
-    2_000_000: 148_933,
-    5_000_000: 348_513,
-    10_000_000: 664_579,
-}
-
-#: When the calibrated N has no published pi(N), both implementations are also
-#: run at this anchor -- the cheapest tabulated reference point -- so the run
-#: still carries a check against a value from outside this repository. The
-#: anchor is verification only: it is never timed and never enters the report.
-ANCHOR_N = 1_000_000
-
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 INNER = 74  # printable columns between the box borders
+
+#: A phase whose slowest run exceeds its fastest by more than this was
+#: competing with something else on the machine, and the run should be repeated
+#: on an idle system before the number is quoted.
+SPREAD_WARN_RATIO = 1.10
 
 
 # --------------------------------------------------------------------------
@@ -233,19 +233,19 @@ class Progress:
 # measurement
 # --------------------------------------------------------------------------
 
-def time_call(fn: Callable[[int], int], limit: int) -> Tuple[float, int]:
+def time_call(fn: Callable[[int], int], size: int) -> Tuple[float, int]:
     """Time a single call with ``time.perf_counter``.
 
     Args:
-        fn: Callable taking the limit and returning a prime count.
-        limit: Exclusive upper bound.
+        fn: Callable taking the size knob and returning the workload's result.
+        size: Value of the size knob.
 
     Returns:
-        ``(elapsed_seconds, returned_count)``.
+        ``(elapsed_seconds, returned_value)``.
     """
     start = time.perf_counter()
-    count = fn(limit)
-    return time.perf_counter() - start, count
+    value = fn(size)
+    return time.perf_counter() - start, value
 
 
 def interleaved_schedule(py_reps: int, native_reps: int) -> List[str]:
@@ -294,25 +294,26 @@ def load_average() -> Optional[float]:
 
 
 def run_interleaved(
-    limit: int, interactive: bool
+    workload: Workload, size: int, interactive: bool
 ) -> Tuple[List[float], List[int], List[float], List[int], List[Dict[str, Any]]]:
-    """Execute the interleaved measurement schedule.
+    """Execute the interleaved measurement schedule for one workload.
 
     Args:
-        limit: Exclusive upper bound passed to both implementations.
+        workload: The workload to measure.
+        size: Value of the workload's size knob.
         interactive: Whether the terminal supports a live progress line.
 
     Returns:
-        ``(py_timings, py_counts, native_timings, native_counts, run_log)``,
+        ``(py_timings, py_values, native_timings, native_values, run_log)``,
         where ``run_log`` records every run in execution order.
     """
     implementations: Dict[str, Callable[[int], int]] = {
-        "python": python_impl.count_primes,
-        "native": native_primes.count_primes,
+        "python": workload.run_python,
+        "native": workload.run_native,
     }
     totals = {"python": PYTHON_REPS, "native": NATIVE_REPS}
     timings: Dict[str, List[float]] = {"python": [], "native": []}
-    counts: Dict[str, List[int]] = {"python": [], "native": []}
+    values: Dict[str, List[int]] = {"python": [], "native": []}
     run_log: List[Dict[str, Any]] = []
     expected: Dict[str, Optional[float]] = {"python": None, "native": None}
 
@@ -321,45 +322,46 @@ def run_interleaved(
         label = f"{'pure Python' if name == 'python' else 'native'} run {done}/{totals[name]}"
         load_before = load_average()
         with Progress(label, interactive, expected[name]):
-            elapsed, count = time_call(implementations[name], limit)
+            elapsed, value = time_call(implementations[name], size)
         timings[name].append(elapsed)
-        counts[name].append(count)
+        values[name].append(value)
         expected[name] = expected[name] or elapsed
         run_log.append({
             "position": position,
             "implementation": name,
             "repetition": done,
             "seconds": elapsed,
-            "count": count,
+            "value": value,
             "loadavg_1min_before": load_before,
         })
 
-    return (timings["python"], counts["python"],
-            timings["native"], counts["native"], run_log)
+    return (timings["python"], values["python"],
+            timings["native"], values["native"], run_log)
 
 
-def anchor_check(interactive: bool) -> Dict[str, Any]:
-    """Verify both implementations against a published pi(x) value.
+def run_anchor(anchor: Anchor, interactive: bool) -> Dict[str, Any]:
+    """Verify both implementations against a value fixed outside the run.
 
-    Used when the calibrated N is not itself tabulated. This runs outside the
-    timed section and its duration is deliberately not reported anywhere.
+    This runs outside the timed section and its duration is deliberately not
+    reported anywhere.
 
     Args:
+        anchor: The anchor to check.
         interactive: Whether the terminal supports a live progress line.
 
     Returns:
         Mapping describing the anchor check and whether it passed.
     """
-    expected = KNOWN_PI[ANCHOR_N]
-    with Progress(f"verifying against published pi({ANCHOR_N:,})", interactive):
-        py_count = python_impl.count_primes(ANCHOR_N)
-        nat_count = native_primes.count_primes(ANCHOR_N)
+    with Progress(f"verifying against {anchor.description}", interactive):
+        python_value = anchor.run_python()
+        native_value = anchor.run_native()
     return {
-        "n": ANCHOR_N,
-        "expected": expected,
-        "python_count": py_count,
-        "native_count": nat_count,
-        "ok": py_count == expected and nat_count == expected,
+        "description": anchor.description,
+        "params": anchor.params,
+        "expected": anchor.expected,
+        "python_value": python_value,
+        "native_value": native_value,
+        "ok": python_value == anchor.expected and native_value == anchor.expected,
     }
 
 
@@ -370,7 +372,7 @@ def summarize(timings: Sequence[float]) -> Dict[str, float]:
         timings: Measured durations in seconds.
 
     Returns:
-        Mapping with ``median``, ``min``, ``max`` and ``mean`` in seconds.
+        Mapping with median, min, max, mean and the max/min spread.
     """
     return {
         "median": statistics.median(timings),
@@ -382,7 +384,7 @@ def summarize(timings: Sequence[float]) -> Dict[str, float]:
 
 
 # --------------------------------------------------------------------------
-# machine metadata
+# machine and build metadata
 # --------------------------------------------------------------------------
 
 def _read(path: str) -> Optional[str]:
@@ -473,7 +475,6 @@ def os_description() -> str:
     """
     system = platform.system()
     if system == "Linux":
-        pretty = None
         try:
             pretty = platform.freedesktop_os_release().get("PRETTY_NAME")
         except (OSError, AttributeError):
@@ -538,11 +539,176 @@ def machine_info() -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------
+# native build introspection: did the compiler actually vectorize?
+# --------------------------------------------------------------------------
+
+#: Packed (SIMD) double-precision arithmetic. Their presence is what "the
+#: compiler auto-vectorized this loop" actually looks like in the binary.
+PACKED_DOUBLE_RE = re.compile(r"^v?(mul|add|sub|div)pd$|^vfmadd[0-9]*pd$")
+
+#: Scalar double-precision arithmetic: one lane at a time, not vectorized.
+SCALAR_DOUBLE_RE = re.compile(r"^v?(mul|add|sub|div)sd$")
+
+#: Hardware integer division. `divsd` is float and does not match.
+INTEGER_DIV_RE = re.compile(r"^i?div[qlwb]?$")
+
+
+def native_library_path() -> Optional[Path]:
+    """Locate the compiled extension module on disk.
+
+    Returns:
+        Path to the shared object, or None if it cannot be found.
+    """
+    module_file = getattr(native_primes, "__file__", None)
+    if not module_file:
+        return None
+    path = Path(module_file)
+    if path.suffix in {".so", ".pyd", ".dylib"}:
+        return path
+    for pattern in ("*.so", "*.pyd", "*.dylib"):
+        candidates = sorted(path.parent.glob(pattern))
+        if candidates:
+            return candidates[0]
+    return None
+
+
+def scan_instruction_mix() -> Dict[str, Any]:
+    """Disassemble the extension and classify its hot kernels.
+
+    Fat LTO inlines both kernels into their PyO3 trampolines, so the original
+    function symbols are gone from the binary. The kernels are therefore
+    identified by instruction mix rather than by name: the function with the
+    most scalar/packed double-precision arithmetic is the Mandelbrot kernel,
+    and the one with hardware integer division is the trial-division kernel.
+    This is a heuristic, and it is reported as one -- but it answers the
+    question that matters directly from the shipped binary: are there packed
+    SIMD instructions in the float kernel, or not?
+
+    Returns:
+        Mapping describing what was found, including an ``available`` flag.
+    """
+    library = native_library_path()
+    if library is None:
+        return {"available": False, "reason": "compiled extension not found on disk"}
+    objdump = shutil.which("objdump")
+    if objdump is None:
+        return {"available": False, "reason": "objdump not installed (binutils)"}
+
+    try:
+        out = subprocess.run(
+            [objdump, "-d", "--no-show-raw-insn", str(library)],
+            capture_output=True, text=True, timeout=180, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"available": False, "reason": f"objdump failed: {exc}"}
+
+    counts: Dict[str, Dict[str, int]] = {}
+    current = ""
+    label_re = re.compile(r"^[0-9a-f]+ <(.+)>:$")
+    for line in out.stdout.splitlines():
+        label = label_re.match(line)
+        if label:
+            current = label.group(1)
+            continue
+        if not current or "\t" not in line:
+            continue
+        mnemonic = line.split("\t")[-1].split()[0] if line.split("\t")[-1].strip() else ""
+        if not mnemonic:
+            continue
+        bucket = counts.setdefault(
+            current, {"packed_double": 0, "scalar_double": 0, "integer_div": 0})
+        if PACKED_DOUBLE_RE.match(mnemonic):
+            bucket["packed_double"] += 1
+        elif SCALAR_DOUBLE_RE.match(mnemonic):
+            bucket["scalar_double"] += 1
+        elif INTEGER_DIV_RE.match(mnemonic):
+            bucket["integer_div"] += 1
+
+    # Both kernels are reachable only through PyO3's entry points and are
+    # inlined into them, so restrict the search there. Without this, unrelated
+    # integer division inside the Rust standard library's own machinery (the
+    # backtrace and demangling code linked into every extension) outranks the
+    # trial-division kernel and gets misreported as it.
+    candidates = {sym: mix for sym, mix in counts.items()
+                  if "pyo3" in sym.lower() or "trampoline" in sym.lower()}
+
+    def pick(metric: str) -> Optional[Dict[str, Any]]:
+        """Return the PyO3 entry point with the highest count of ``metric``.
+
+        Args:
+            metric: Key to maximise.
+
+        Returns:
+            A record for the winning function, or None if none contain it.
+        """
+        best = max(candidates.items(), key=lambda kv: kv[1][metric], default=None)
+        if best is None or best[1][metric] == 0:
+            return None
+        symbol, mix = best
+        return {"symbol": symbol[:80], **mix}
+
+    float_kernel = pick("scalar_double")
+    div_kernel = pick("integer_div")
+    packed_total = sum(mix["packed_double"] for mix in counts.values())
+
+    return {
+        "available": True,
+        "library": str(library),
+        "method": ("heuristic: kernels are inlined into PyO3 trampolines by fat "
+                   "LTO, so they are identified by instruction mix, not symbol name"),
+        "float_kernel": float_kernel,
+        "division_kernel": div_kernel,
+        "packed_double_instructions_in_module": packed_total,
+        "float_kernel_vectorized": bool(float_kernel and float_kernel["packed_double"] > 0),
+    }
+
+
+def native_build_info() -> Dict[str, Any]:
+    """Collect what the extension was compiled with and what it compiled to.
+
+    Returns:
+        Mapping with the compile-time target features and a disassembly scan.
+    """
+    try:
+        features = dict(native_primes.build_info())
+    except (AttributeError, TypeError) as exc:  # pragma: no cover - old build
+        features = {"error": f"build_info() unavailable: {exc}"}
+    return {
+        "target_features": features,
+        "rustflags_env": os.environ.get("RUSTFLAGS"),
+        "instruction_mix": scan_instruction_mix(),
+    }
+
+
+def vectorization_verdict(build: Dict[str, Any]) -> Tuple[str, str]:
+    """Summarise the auto-vectorization finding for display.
+
+    Args:
+        build: Mapping as returned by :func:`native_build_info`.
+
+    Returns:
+        ``(verdict, detail)`` -- a short verdict and a one-line explanation.
+    """
+    mix = build.get("instruction_mix", {})
+    if not mix.get("available"):
+        return "unknown", str(mix.get("reason", "disassembly unavailable"))
+    features = build.get("target_features", {})
+    allowed = [name for name in ("sse2", "sse4.2", "avx", "avx2", "fma")
+               if features.get(name)]
+    kernel = mix.get("float_kernel") or {}
+    if mix.get("float_kernel_vectorized"):
+        return "yes", (f"{kernel.get('packed_double', 0)} packed-double instructions "
+                       f"in the float kernel; target enables {', '.join(allowed)}")
+    return "no", (f"0 packed-double vs {kernel.get('scalar_double', 0)} scalar-double "
+                  f"in the float kernel; target enables {', '.join(allowed) or 'nothing'}")
+
+
+# --------------------------------------------------------------------------
 # rendering
 # --------------------------------------------------------------------------
 
 def box_top(style: Style) -> str:
-    """Return the top border of the report box.
+    """Return the top border of a report box.
 
     Args:
         style: Active style.
@@ -554,7 +720,7 @@ def box_top(style: Style) -> str:
 
 
 def box_bottom(style: Style) -> str:
-    """Return the bottom border of the report box.
+    """Return the bottom border of a report box.
 
     Args:
         style: Active style.
@@ -578,7 +744,7 @@ def box_rule(style: Style) -> str:
 
 
 def box_row(style: Style, content: str = "") -> str:
-    """Return one padded row of the report box.
+    """Return one padded row of a report box.
 
     Content wider than the box is truncated rather than allowed to break the
     border, which can only happen for unstyled text (styled values are short
@@ -665,12 +831,6 @@ def fmt_seconds(value: float) -> str:
     return f"{value * 1000:.2f} ms"
 
 
-#: A phase whose slowest run exceeds its fastest by more than this was
-#: competing with something else on the machine, and the run should be repeated
-#: on an idle system before the number is quoted.
-SPREAD_WARN_RATIO = 1.10
-
-
 def spread_note(style: Style, ratio: float) -> str:
     """Render a run-to-run spread with a quality verdict.
 
@@ -686,55 +846,53 @@ def spread_note(style: Style, ratio: float) -> str:
     return f"{ratio:.3f}x  " + style.fg(214, "(NOISY - see note below)")
 
 
-def render_report(style: Style, report: Dict[str, Any]) -> str:
-    """Render the full terminal report.
+def render_workload_report(style: Style, entry: Dict[str, Any], machine: Dict[str, Any]) -> str:
+    """Render the boxed report for one workload.
 
     Args:
         style: Active style.
-        report: The assembled results mapping.
+        entry: One workload's results mapping.
+        machine: Machine metadata mapping.
 
     Returns:
         The complete multi-line report.
     """
-    n = report["n"]
-    corr = report["correctness"]
-    py = report["python"]["summary"]
-    nat = report["native"]["summary"]
-    machine = report["machine"]
-    ok_mark = style.fg(46, "PASS", bold=True) if corr["all_ok"] else style.fg(196, "FAIL", bold=True)
+    corr = entry["correctness"]
+    py = entry["python"]["summary"]
+    nat = entry["native"]["summary"]
+    ok_mark = (style.fg(46, "PASS", bold=True) if corr["all_ok"]
+               else style.fg(196, "FAIL", bold=True))
 
     lines: List[str] = [
         box_top(style),
-        box_row(style, style.bold("  PURE PYTHON vs NATIVE EXTENSION  (Rust + PyO3)")),
-        box_row(style, style.dim(f"  {report['timestamp']}")),
+        box_row(style, style.bold(f"  {entry['title']}")),
+        box_row(style, style.dim(f"  {entry['characterization']}")),
         box_rule(style),
         section(style, "workload"),
-        field(style, "algorithm", "count primes below N by trial division (odd divisors, "
-                                  "early exit) - identical code path on both sides"),
-        field(style, "N", f"{n:,}"),
-        field(style, "threading", "single-threaded on both sides; no SIMD, no rayon"),
+        field(style, "algorithm", entry["algorithm"]),
+        field(style, "parameters", entry["parameters_description"]),
+        field(style, "threading", "single-threaded on both sides; no SIMD intrinsics, "
+                                  "no rayon"),
         field(style, "repetitions", f"{PYTHON_REPS}x pure Python, {NATIVE_REPS}x native, "
                                     f"interleaved (+1 discarded native warm-up)"),
         box_rule(style),
         section(style, "correctness"),
-        field(style, "pure Python count", f"{corr['python_count']:,}"),
-        field(style, "native count", f"{corr['native_count']:,}"),
+        field(style, "pure Python result", f"{corr['python_value']:,}"),
+        field(style, "native result", f"{corr['native_value']:,}"),
         field(style, "implementations agree",
-              style.fg(46, "yes") if corr["counts_match"] else style.fg(196, "NO")),
+              style.fg(46, "yes") if corr["values_match"] else style.fg(196, "NO")),
     ]
 
-    if corr["known_pi"] is not None:
-        lines.append(field(style, f"published pi({n:,})", f"{corr['known_pi']:,}"))
+    if corr["known_value"] is not None:
+        lines.append(field(style, "published reference", f"{corr['known_value']:,}"))
         lines.append(field(
             style, "matches published",
-            style.fg(46, "yes") if corr["matches_known_pi"] else style.fg(196, "NO")))
+            style.fg(46, "yes") if corr["matches_known_value"] else style.fg(196, "NO")))
     else:
-        lines.append(field(style, f"published pi({n:,})",
-                           style.dim("not tabulated for this N")))
-        anchor = corr["published_pi_anchor"]
+        anchor = corr["anchor"]
         if anchor is not None:
             lines.append(field(style, "anchor check (untimed)",
-                               f"pi({anchor['n']:,}) = {anchor['expected']:,}"))
+                               f"{anchor['description']} = {anchor['expected']:,}"))
             lines.append(field(
                 style, "  reproduced by both",
                 style.fg(46, "yes") if anchor["ok"] else style.fg(196, "NO")))
@@ -746,16 +904,16 @@ def render_report(style: Style, report: Dict[str, Any]) -> str:
         field(style, "median", style.fg(214, fmt_seconds(py["median"]), bold=True)),
         field(style, "min / max", f"{fmt_seconds(py['min'])}  /  {fmt_seconds(py['max'])}"),
         field(style, "spread (max/min)", spread_note(style, py["spread_max_over_min"])),
-        field(style, "all runs", "  ".join(fmt_seconds(t) for t in report["python"]["timings"])),
+        field(style, "all runs", "  ".join(fmt_seconds(t) for t in entry["python"]["timings"])),
         box_rule(style),
         section(style, "native extension  (rust + pyo3, release)"),
         field(style, "median", style.fg(51, fmt_seconds(nat["median"]), bold=True)),
         field(style, "min / max", f"{fmt_seconds(nat['min'])}  /  {fmt_seconds(nat['max'])}"),
         field(style, "spread (max/min)", spread_note(style, nat["spread_max_over_min"])),
-        field(style, "all runs", "  ".join(fmt_seconds(t) for t in report["native"]["timings"])),
+        field(style, "all runs", "  ".join(fmt_seconds(t) for t in entry["native"]["timings"])),
         box_rule(style),
         box_banner(style, ""),
-        box_banner(style, f"NATIVE IS {report['speedup_median_over_median']:.1f}x FASTER"),
+        box_banner(style, f"NATIVE IS {entry['speedup_median_over_median']:.1f}x FASTER"),
         box_banner(style, "median pure Python / median native"),
         box_banner(style, ""),
         box_rule(style),
@@ -791,74 +949,141 @@ def render_report(style: Style, report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def render_summary(style: Style, report: Dict[str, Any]) -> str:
+    """Render the combined side-by-side summary box.
+
+    Args:
+        style: Active style.
+        report: The full results mapping.
+
+    Returns:
+        The complete multi-line summary.
+    """
+    header = f"  {'WORKLOAD':<12}{'BOUND BY':<17}{'PYTHON':>12}{'NATIVE':>12}{'SPEEDUP':>11}"
+    lines: List[str] = [
+        box_top(style),
+        box_row(style, style.bold("  SUMMARY: BOTH WORKLOADS, SAME MACHINE, SAME METHOD")),
+        box_rule(style),
+        box_row(style, style.fg(45, header, bold=True)),
+    ]
+    for entry in report["workloads"].values():
+        py = entry["python"]["summary"]["median"]
+        nat = entry["native"]["summary"]["median"]
+        row = (f"  {entry['key']:<12}{entry['characterization_short']:<17}"
+               f"{fmt_seconds(py):>12}{fmt_seconds(nat):>12}"
+               f"{entry['speedup_median_over_median']:>10.1f}x")
+        lines.append(box_row(style, row))
+
+    verdict, detail = vectorization_verdict(report["native_build"])
+    lines += [
+        box_rule(style),
+        field(style, "auto-vectorized?", (style.fg(214, "YES") if verdict == "yes"
+                                          else style.fg(46, "NO") if verdict == "no"
+                                          else style.dim("unknown"))),
+        field(style, "  evidence", detail),
+        box_bottom(style),
+    ]
+    return "\n".join(lines)
+
+
 def render_markdown(report: Dict[str, Any]) -> str:
     """Render the human-readable Markdown summary.
 
     Args:
-        report: The assembled results mapping.
+        report: The full results mapping.
 
     Returns:
         Markdown document text.
     """
-    n = report["n"]
-    corr = report["correctness"]
-    py = report["python"]["summary"]
-    nat = report["native"]["summary"]
     m = report["machine"]
-    if corr["known_pi"] is not None:
-        pi_row = (f"| published pi({n:,}) | {corr['known_pi']:,} | "
-                  f"{'match' if corr['matches_known_pi'] else 'MISMATCH'} |")
-    else:
-        anchor = corr["published_pi_anchor"]
-        pi_row = f"| published pi({n:,}) | not tabulated | n/a |"
-        if anchor is not None:
-            pi_row += (f"\n| anchor pi({anchor['n']:,}), untimed | "
-                       f"{anchor['expected']:,} | "
-                       f"{'both implementations match' if anchor['ok'] else 'MISMATCH'} |")
+    verdict, detail = vectorization_verdict(report["native_build"])
 
-    return f"""# Benchmark results
+    rows = []
+    for entry in report["workloads"].values():
+        py = entry["python"]["summary"]
+        nat = entry["native"]["summary"]
+        rows.append(
+            f"| {entry['key']} | {entry['characterization_short']} | "
+            f"{entry['parameters_description']} | **{py['median']:.3f} s** | "
+            f"**{nat['median']:.3f} s** | **{entry['speedup_median_over_median']:.1f}x** |")
 
-Generated: {report['timestamp']}
+    sections = [
+        "# Benchmark results",
+        "",
+        f"Generated: {report['timestamp']}",
+        "",
+        "## Summary",
+        "",
+        "| Workload | Bound by | Parameters | Python median | Native median | Speedup |",
+        "|---|---|---|---|---|---|",
+        *rows,
+        "",
+        f"Auto-vectorization of the float kernel: **{verdict}** ({detail}).",
+        "",
+    ]
 
-**Workload:** count primes below N = {n:,} by trial division (odd divisors,
-early exit on first factor), identical algorithm in pure Python and in Rust.
-Single-threaded on both sides.
+    for entry in report["workloads"].values():
+        py = entry["python"]["summary"]
+        nat = entry["native"]["summary"]
+        corr = entry["correctness"]
+        order = " ".join(e["implementation"][:3] for e in entry["run_log"])
+        sections += [
+            f"## {entry['title'].title()}",
+            "",
+            f"**Algorithm:** {entry['algorithm']}",
+            "",
+            f"**Parameters:** {entry['parameters_description']}",
+            "",
+            "| Implementation | Median | Min | Max | Spread (max/min) | Runs |",
+            "|---|---|---|---|---|---|",
+            (f"| Pure Python (stdlib) | **{py['median']:.3f} s** | {py['min']:.3f} s | "
+             f"{py['max']:.3f} s | {py['spread_max_over_min']:.3f}x | "
+             f"{len(entry['python']['timings'])} |"),
+            (f"| Native (Rust + PyO3) | **{nat['median']:.6f} s** | {nat['min']:.6f} s | "
+             f"{nat['max']:.6f} s | {nat['spread_max_over_min']:.3f}x | "
+             f"{len(entry['native']['timings'])} |"),
+            "",
+            f"Runs were interleaved (`{order}`), so interference during the session",
+            "cannot land on one implementation only.",
+            "",
+            f"**Speedup (median / median): {entry['speedup_median_over_median']:.1f}x**",
+            "",
+            "| Check | Value | Result |",
+            "|---|---|---|",
+            f"| pure-Python result | {corr['python_value']:,} | - |",
+            (f"| native result | {corr['native_value']:,} | "
+             f"{'match' if corr['values_match'] else 'MISMATCH'} |"),
+        ]
+        if corr["known_value"] is not None:
+            sections.append(
+                f"| published reference | {corr['known_value']:,} | "
+                f"{'match' if corr['matches_known_value'] else 'MISMATCH'} |")
+        if corr["anchor"] is not None:
+            anchor = corr["anchor"]
+            sections.append(
+                f"| anchor {anchor['description']}, untimed | {anchor['expected']:,} | "
+                f"{'both implementations match' if anchor['ok'] else 'MISMATCH'} |")
+        sections.append("")
 
-## Timings
-
-| Implementation | Median | Min | Max | Spread (max/min) | Runs |
-|---|---|---|---|---|---|
-| Pure Python (stdlib) | **{py['median']:.3f} s** | {py['min']:.3f} s | {py['max']:.3f} s | {py['spread_max_over_min']:.3f}x | {len(report['python']['timings'])} |
-| Native (Rust + PyO3) | **{nat['median']:.6f} s** | {nat['min']:.6f} s | {nat['max']:.6f} s | {nat['spread_max_over_min']:.3f}x | {len(report['native']['timings'])} |
-
-Runs were interleaved (`{' '.join(e['implementation'][:3] for e in report['run_log'])}`), so
-interference during the session cannot land on one implementation only.
-
-**Speedup (median / median): {report['speedup_median_over_median']:.1f}x**
-
-## Correctness
-
-| Check | Value | Result |
-|---|---|---|
-| pure-Python count | {corr['python_count']:,} | - |
-| native count | {corr['native_count']:,} | {'match' if corr['counts_match'] else 'MISMATCH'} |
-{pi_row}
-
-## Machine
-
-| Field | Value |
-|---|---|
-| CPU | {m['cpu_model']} |
-| Cores | {m['cores_physical']} physical / {m['cores_logical']} logical |
-| CPU max freq | {m['cpu_freq']['max_mhz'] or 'unknown'} MHz (governor: {m['cpu_freq']['governor'] or 'unknown'}) |
-| OS | {m['os']} |
-| Python | {m['python_implementation']} {m['python_version']} |
-| rustc | {m['rustc_version'] or 'unknown'} |
-| cargo | {m['cargo_version'] or 'unknown'} |
-| git commit | {m['git_commit'] or 'not a git checkout'} |
-
-Raw timings, including every repetition, are in `results.json`.
-"""
+    sections += [
+        "## Machine",
+        "",
+        "| Field | Value |",
+        "|---|---|",
+        f"| CPU | {m['cpu_model']} |",
+        f"| Cores | {m['cores_physical']} physical / {m['cores_logical']} logical |",
+        (f"| CPU max freq | {m['cpu_freq']['max_mhz'] or 'unknown'} MHz "
+         f"(governor: {m['cpu_freq']['governor'] or 'unknown'}) |"),
+        f"| OS | {m['os']} |",
+        f"| Python | {m['python_implementation']} {m['python_version']} |",
+        f"| rustc | {m['rustc_version'] or 'unknown'} |",
+        f"| cargo | {m['cargo_version'] or 'unknown'} |",
+        f"| git commit | {m['git_commit'] or 'not a git checkout'} |",
+        "",
+        "Raw timings, including every repetition, are in `results.json`.",
+        "",
+    ]
+    return "\n".join(sections)
 
 
 # --------------------------------------------------------------------------
@@ -866,41 +1091,63 @@ Raw timings, including every repetition, are in `results.json`.
 # --------------------------------------------------------------------------
 
 def load_config() -> Dict[str, Any]:
-    """Load ``config.json``.
+    """Load ``config.json`` and validate it covers every workload.
 
     Returns:
-        Parsed configuration mapping.
+        Mapping of workload key to its stored parameters.
 
     Raises:
-        SystemExit: If the file is missing or malformed.
+        SystemExit: If the file is missing, malformed, or incomplete.
     """
     if not CONFIG_PATH.exists():
         sys.stderr.write("error: config.json not found. Run:  python calibrate.py\n")
         raise SystemExit(2)
     config = json.loads(CONFIG_PATH.read_text())
-    if not isinstance(config.get("n"), int) or config["n"] < 3:
-        sys.stderr.write("error: config.json has no valid 'n'. Re-run calibrate.py\n")
+    entries = config.get("workloads")
+    if not isinstance(entries, dict):
+        sys.stderr.write("error: config.json has no 'workloads' section. Run:  "
+                         "python calibrate.py\n")
         raise SystemExit(2)
-    return config
+
+    resolved: Dict[str, Any] = {}
+    for workload in WORKLOADS:
+        params = entries.get(workload.key)
+        if not isinstance(params, dict):
+            sys.stderr.write(
+                f"error: config.json has no entry for '{workload.key}'. Run:  "
+                f"python calibrate.py --workload {workload.key}\n")
+            raise SystemExit(2)
+        try:
+            workload.validate_params(params)
+            size = workload.size_from_params(params)
+        except (KeyError, ValueError) as exc:
+            sys.stderr.write(f"error: config.json entry for '{workload.key}' is unusable: "
+                             f"{exc}\n")
+            raise SystemExit(2) from exc
+        if size < 1:
+            sys.stderr.write(f"error: config.json size for '{workload.key}' is invalid.\n")
+            raise SystemExit(2)
+        resolved[workload.key] = {"size": size, "params": params}
+    return resolved
 
 
-def main() -> int:
-    """Run the benchmark end to end.
+def benchmark_workload(
+    workload: Workload, size: int, params: Dict[str, Any], style: Style, interactive: bool
+) -> Dict[str, Any]:
+    """Measure one workload end to end.
+
+    Args:
+        workload: The workload to measure.
+        size: Value of its size knob.
+        params: The stored configuration parameters.
+        style: Active style, for the progress header.
+        interactive: Whether the terminal supports a live progress line.
 
     Returns:
-        Process exit code: 0 if all correctness checks pass, 1 otherwise.
+        The workload's results mapping.
     """
-    config = load_config()
-    n = int(config["n"])
-
-    interactive = sys.stdout.isatty()
-    color = bool(os.environ.get("FORCE_COLOR")) or (
-        interactive and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
-    )
-    style = Style(color)
-
     print()
-    print(style.bold(f"Benchmarking N = {n:,}  "
+    print(style.bold(f"[{workload.key}] {workload.describe_params(size)}  "
                      f"({PYTHON_REPS} pure-Python runs, {NATIVE_REPS} native runs)"))
     print(style.dim("The pure-Python phase is expected to take tens of seconds per run."))
     print()
@@ -910,35 +1157,41 @@ def main() -> int:
     # because CPython does not JIT-compile this code -- there is no warmed state
     # to reach, and an extra 40 s run would buy nothing.
     with Progress("native warm-up (discarded)", interactive):
-        native_primes.count_primes(n)
+        workload.run_native(size)
 
-    # If pi(N) is not published for the calibrated N, anchor correctness on a
-    # value that is. Untimed, and excluded from every reported figure.
-    anchor = None if n in KNOWN_PI else anchor_check(interactive)
+    # Correctness anchoring against a value fixed outside the run. Untimed, and
+    # excluded from every reported figure.
+    anchor = workload.anchor(size)
+    anchor_result = run_anchor(anchor, interactive) if anchor is not None else None
 
-    py_timings, py_counts, nat_timings, nat_counts, run_log = run_interleaved(n, interactive)
+    py_timings, py_values, nat_timings, nat_values, run_log = run_interleaved(
+        workload, size, interactive)
 
-    python_count = py_counts[0]
-    native_count = nat_counts[0]
-    counts_match = (
-        len(set(py_counts)) == 1
-        and len(set(nat_counts)) == 1
-        and python_count == native_count
+    python_value = py_values[0]
+    native_value = nat_values[0]
+    values_match = (
+        len(set(py_values)) == 1
+        and len(set(nat_values)) == 1
+        and python_value == native_value
     )
-    known = KNOWN_PI.get(n)
-    matches_known = (known is None) or (python_count == known and native_count == known)
-    anchor_ok = anchor["ok"] if anchor is not None else True
-    all_ok = counts_match and matches_known and anchor_ok
+    known = workload.known_value(size)
+    matches_known = (known is None) or (python_value == known and native_value == known)
+    anchor_ok = anchor_result["ok"] if anchor_result is not None else True
+    all_ok = values_match and matches_known and anchor_ok
 
     py_summary = summarize(py_timings)
     nat_summary = summarize(nat_timings)
-    speedup = py_summary["median"] / nat_summary["median"]
 
-    report: Dict[str, Any] = {
-        "schema_version": 1,
-        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "n": n,
-        "config": config,
+    entry: Dict[str, Any] = {
+        "key": workload.key,
+        "title": workload.title,
+        "characterization": workload.characterization,
+        "characterization_short": workload.characterization_short,
+        "algorithm": workload.algorithm,
+        "size": size,
+        "parameters": params,
+        "parameters_description": workload.describe_params(size),
+        "config": params,
         "method": {
             "timer": "time.perf_counter",
             "python_reps": PYTHON_REPS,
@@ -951,23 +1204,77 @@ def main() -> int:
         },
         "run_log": run_log,
         "correctness": {
-            "python_count": python_count,
-            "native_count": native_count,
-            "python_counts_all_runs": py_counts,
-            "native_counts_all_runs": nat_counts,
-            "counts_match": counts_match,
-            "known_pi": known,
-            "matches_known_pi": matches_known if known is not None else None,
-            "published_pi_anchor": anchor,
+            "python_value": python_value,
+            "native_value": native_value,
+            "python_values_all_runs": py_values,
+            "native_values_all_runs": nat_values,
+            "values_match": values_match,
+            "known_value": known,
+            "matches_known_value": matches_known if known is not None else None,
+            "anchor": anchor_result,
             "all_ok": all_ok,
         },
         "python": {"timings": py_timings, "summary": py_summary},
         "native": {"timings": nat_timings, "summary": nat_summary},
-        "speedup_median_over_median": speedup,
-        "machine": machine_info(),
+        "speedup_median_over_median": py_summary["median"] / nat_summary["median"],
     }
 
-    print(render_report(style, report))
+    # The primes entry additionally keeps its original "n" key so anything
+    # reading the pre-Mandelbrot results schema still finds it.
+    if workload.key == "primes":
+        entry["n"] = size
+        entry["correctness"]["python_count"] = python_value
+        entry["correctness"]["native_count"] = native_value
+        entry["correctness"]["counts_match"] = values_match
+        entry["correctness"]["known_pi"] = known
+        entry["correctness"]["matches_known_pi"] = (
+            matches_known if known is not None else None)
+
+    return entry
+
+
+def main() -> int:
+    """Run every workload end to end.
+
+    Returns:
+        Process exit code: 0 if all correctness checks pass, 1 otherwise.
+    """
+    config = load_config()
+
+    interactive = sys.stdout.isatty()
+    color = bool(os.environ.get("FORCE_COLOR")) or (
+        interactive and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+    )
+    style = Style(color)
+
+    machine = machine_info()
+    build = native_build_info()
+
+    print()
+    print(style.bold(f"Benchmarking {len(WORKLOADS)} workloads on "
+                     f"{machine['cpu_model']}"))
+    print(style.dim("Workloads run one after another; runs within a workload are "
+                    "interleaved."))
+
+    entries: Dict[str, Any] = {}
+    for workload in WORKLOADS:
+        resolved = config[workload.key]
+        entries[workload.key] = benchmark_workload(
+            workload, resolved["size"], resolved["params"], style, interactive)
+
+    report: Dict[str, Any] = {
+        "schema_version": RESULTS_SCHEMA_VERSION,
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "machine": machine,
+        "native_build": build,
+        "workloads": entries,
+    }
+
+    for entry in entries.values():
+        print()
+        print(render_workload_report(style, entry, machine))
+    print()
+    print(render_summary(style, report))
     print()
 
     RESULTS_DIR.mkdir(exist_ok=True)
@@ -975,8 +1282,11 @@ def main() -> int:
     (RESULTS_DIR / "results.md").write_text(render_markdown(report))
     print(style.dim(f"Wrote {RESULTS_DIR.name}/results.json and {RESULTS_DIR.name}/results.md"))
 
-    if not all_ok:
-        sys.stderr.write("error: correctness assertions FAILED; timings above are not valid.\n")
+    failed = [key for key, entry in entries.items() if not entry["correctness"]["all_ok"]]
+    if failed:
+        sys.stderr.write(
+            f"error: correctness assertions FAILED for: {', '.join(failed)}; "
+            "timings above are not valid.\n")
         return 1
     return 0
 

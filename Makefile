@@ -27,24 +27,19 @@ setup:
 	@echo
 	@echo "setup complete. Next:  make bench"
 
-## bench: calibrate N for this machine if needed, then run the benchmark
-bench: config.json
+## bench: calibrate any workload this machine lacks, then run both benchmarks
+bench:
+	$(VENV_PY) calibrate.py --ensure
 	$(VENV_PY) benchmark.py
 
-config.json:
-	$(VENV_PY) calibrate.py
-
-## calibrate: force re-calibration (e.g. on new hardware)
+## calibrate: force re-calibration of every workload (e.g. on new hardware)
 calibrate:
-	$(VENV_PY) calibrate.py
+	$(VENV_PY) calibrate.py --force
 
 ## test: correctness only, no timing -- fast
 test:
 	cd native_impl && cargo test --release
-	$(VENV_PY) -c "import python_impl, native_primes; \
-		assert python_impl.count_primes(1000000) == 78498; \
-		assert native_primes.count_primes(1000000) == 78498; \
-		print('pi(10^6) == 78498 on both implementations: OK')"
+	$(VENV_PY) verify.py
 
 ## lint: clippy on the crate
 lint:
