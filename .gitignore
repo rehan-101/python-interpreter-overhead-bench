@@ -7,3 +7,6 @@ native_impl/target/
 # Raw run output is machine-specific; keep the directory, not its contents.
 results/*
 !results/.gitkeep
+
+# N is machine-specific: every machine must run its own calibration.
+config.json

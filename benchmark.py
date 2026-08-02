@@ -248,36 +248,94 @@ def time_call(fn: Callable[[int], int], limit: int) -> Tuple[float, int]:
     return time.perf_counter() - start, count
 
 
-def run_series(
-    fn: Callable[[int], int],
-    limit: int,
-    reps: int,
-    label: str,
-    interactive: bool,
-    expected_s: Optional[float] = None,
-) -> Tuple[List[float], List[int]]:
-    """Run ``reps`` timed repetitions of ``fn``.
+def interleaved_schedule(py_reps: int, native_reps: int) -> List[str]:
+    """Order the runs so both implementations are spread over the whole session.
+
+    Running one implementation to completion and then the other makes the
+    measurement vulnerable to anything that changes during the session -- on an
+    SMT machine, a background process sharing a physical core costs ~20% and
+    would land entirely on whichever side happened to be running. Interleaving
+    distributes such interference across both sides instead of biasing one.
 
     Args:
-        fn: Implementation under test.
-        limit: Exclusive upper bound.
-        reps: Number of timed repetitions.
-        label: Label for the progress indicator.
-        interactive: Whether the terminal supports a live line.
-        expected_s: Optional expected per-run duration.
+        py_reps: Number of pure-Python repetitions.
+        native_reps: Number of native repetitions.
 
     Returns:
-        ``(timings, counts)`` -- one entry per repetition, in run order.
+        A list of ``"python"`` / ``"native"`` labels in execution order.
     """
-    timings: List[float] = []
-    counts: List[int] = []
-    for rep in range(1, reps + 1):
-        with Progress(f"{label} run {rep}/{reps}", interactive, expected_s):
-            elapsed, count = time_call(fn, limit)
-        timings.append(elapsed)
-        counts.append(count)
-        expected_s = expected_s or elapsed
-    return timings, counts
+    total = py_reps + native_reps
+    schedule: List[str] = []
+    py_done = native_done = 0
+    for slot in range(total):
+        py_target = (slot + 1) * py_reps / total
+        if py_done < py_target and py_done < py_reps:
+            schedule.append("python")
+            py_done += 1
+        elif native_done < native_reps:
+            schedule.append("native")
+            native_done += 1
+        else:
+            schedule.append("python")
+            py_done += 1
+    return schedule
+
+
+def load_average() -> Optional[float]:
+    """Return the 1-minute load average, if the platform exposes one.
+
+    Returns:
+        The load average, or None.
+    """
+    try:
+        return os.getloadavg()[0]
+    except (OSError, AttributeError):
+        return None
+
+
+def run_interleaved(
+    limit: int, interactive: bool
+) -> Tuple[List[float], List[int], List[float], List[int], List[Dict[str, Any]]]:
+    """Execute the interleaved measurement schedule.
+
+    Args:
+        limit: Exclusive upper bound passed to both implementations.
+        interactive: Whether the terminal supports a live progress line.
+
+    Returns:
+        ``(py_timings, py_counts, native_timings, native_counts, run_log)``,
+        where ``run_log`` records every run in execution order.
+    """
+    implementations: Dict[str, Callable[[int], int]] = {
+        "python": python_impl.count_primes,
+        "native": native_primes.count_primes,
+    }
+    totals = {"python": PYTHON_REPS, "native": NATIVE_REPS}
+    timings: Dict[str, List[float]] = {"python": [], "native": []}
+    counts: Dict[str, List[int]] = {"python": [], "native": []}
+    run_log: List[Dict[str, Any]] = []
+    expected: Dict[str, Optional[float]] = {"python": None, "native": None}
+
+    for position, name in enumerate(interleaved_schedule(PYTHON_REPS, NATIVE_REPS), 1):
+        done = len(timings[name]) + 1
+        label = f"{'pure Python' if name == 'python' else 'native'} run {done}/{totals[name]}"
+        load_before = load_average()
+        with Progress(label, interactive, expected[name]):
+            elapsed, count = time_call(implementations[name], limit)
+        timings[name].append(elapsed)
+        counts[name].append(count)
+        expected[name] = expected[name] or elapsed
+        run_log.append({
+            "position": position,
+            "implementation": name,
+            "repetition": done,
+            "seconds": elapsed,
+            "count": count,
+            "loadavg_1min_before": load_before,
+        })
+
+    return (timings["python"], counts["python"],
+            timings["native"], counts["native"], run_log)
 
 
 def anchor_check(interactive: bool) -> Dict[str, Any]:
@@ -319,6 +377,7 @@ def summarize(timings: Sequence[float]) -> Dict[str, float]:
         "min": min(timings),
         "max": max(timings),
         "mean": statistics.fmean(timings),
+        "spread_max_over_min": max(timings) / min(timings),
     }
 
 
@@ -606,6 +665,27 @@ def fmt_seconds(value: float) -> str:
     return f"{value * 1000:.2f} ms"
 
 
+#: A phase whose slowest run exceeds its fastest by more than this was
+#: competing with something else on the machine, and the run should be repeated
+#: on an idle system before the number is quoted.
+SPREAD_WARN_RATIO = 1.10
+
+
+def spread_note(style: Style, ratio: float) -> str:
+    """Render a run-to-run spread with a quality verdict.
+
+    Args:
+        style: Active style.
+        ratio: Slowest run divided by fastest run.
+
+    Returns:
+        Styled string stating the ratio and whether it is acceptable.
+    """
+    if ratio <= SPREAD_WARN_RATIO:
+        return f"{ratio:.3f}x  " + style.fg(46, "(quiet machine)")
+    return f"{ratio:.3f}x  " + style.fg(214, "(NOISY - see note below)")
+
+
 def render_report(style: Style, report: Dict[str, Any]) -> str:
     """Render the full terminal report.
 
@@ -633,8 +713,8 @@ def render_report(style: Style, report: Dict[str, Any]) -> str:
                                   "early exit) - identical code path on both sides"),
         field(style, "N", f"{n:,}"),
         field(style, "threading", "single-threaded on both sides; no SIMD, no rayon"),
-        field(style, "repetitions", f"{PYTHON_REPS}x pure Python, {NATIVE_REPS}x native "
-                                    f"(+1 discarded native warm-up)"),
+        field(style, "repetitions", f"{PYTHON_REPS}x pure Python, {NATIVE_REPS}x native, "
+                                    f"interleaved (+1 discarded native warm-up)"),
         box_rule(style),
         section(style, "correctness"),
         field(style, "pure Python count", f"{corr['python_count']:,}"),
@@ -665,11 +745,13 @@ def render_report(style: Style, report: Dict[str, Any]) -> str:
         section(style, "pure python  (stdlib only)"),
         field(style, "median", style.fg(214, fmt_seconds(py["median"]), bold=True)),
         field(style, "min / max", f"{fmt_seconds(py['min'])}  /  {fmt_seconds(py['max'])}"),
+        field(style, "spread (max/min)", spread_note(style, py["spread_max_over_min"])),
         field(style, "all runs", "  ".join(fmt_seconds(t) for t in report["python"]["timings"])),
         box_rule(style),
         section(style, "native extension  (rust + pyo3, release)"),
         field(style, "median", style.fg(51, fmt_seconds(nat["median"]), bold=True)),
         field(style, "min / max", f"{fmt_seconds(nat['min'])}  /  {fmt_seconds(nat['max'])}"),
+        field(style, "spread (max/min)", spread_note(style, nat["spread_max_over_min"])),
         field(style, "all runs", "  ".join(fmt_seconds(t) for t in report["native"]["timings"])),
         box_rule(style),
         box_banner(style, ""),
@@ -677,6 +759,23 @@ def render_report(style: Style, report: Dict[str, Any]) -> str:
         box_banner(style, "median pure Python / median native"),
         box_banner(style, ""),
         box_rule(style),
+    ]
+
+    noisy = max(py["spread_max_over_min"], nat["spread_max_over_min"]) > SPREAD_WARN_RATIO
+    if noisy:
+        lines += [
+            box_row(style, style.fg(214, "  NOTE: run-to-run spread exceeded "
+                                         f"{SPREAD_WARN_RATIO:.2f}x.", bold=True)),
+            box_row(style, style.dim("  Something else was using the machine. The runs are "
+                                     "interleaved, so this")),
+            box_row(style, style.dim("  does not systematically favour either side, but is "
+                                     "less precise")),
+            box_row(style, style.dim("  than it looks. Re-run on an idle system before "
+                                     "quoting the figure.")),
+            box_rule(style),
+        ]
+
+    lines += [
         section(style, "machine"),
         field(style, "cpu", machine["cpu_model"]),
         field(style, "cores",
@@ -727,10 +826,13 @@ Single-threaded on both sides.
 
 ## Timings
 
-| Implementation | Median | Min | Max | Runs |
-|---|---|---|---|---|
-| Pure Python (stdlib) | **{py['median']:.3f} s** | {py['min']:.3f} s | {py['max']:.3f} s | {len(report['python']['timings'])} |
-| Native (Rust + PyO3) | **{nat['median']:.6f} s** | {nat['min']:.6f} s | {nat['max']:.6f} s | {len(report['native']['timings'])} |
+| Implementation | Median | Min | Max | Spread (max/min) | Runs |
+|---|---|---|---|---|---|
+| Pure Python (stdlib) | **{py['median']:.3f} s** | {py['min']:.3f} s | {py['max']:.3f} s | {py['spread_max_over_min']:.3f}x | {len(report['python']['timings'])} |
+| Native (Rust + PyO3) | **{nat['median']:.6f} s** | {nat['min']:.6f} s | {nat['max']:.6f} s | {nat['spread_max_over_min']:.3f}x | {len(report['native']['timings'])} |
+
+Runs were interleaved (`{' '.join(e['implementation'][:3] for e in report['run_log'])}`), so
+interference during the session cannot land on one implementation only.
 
 **Speedup (median / median): {report['speedup_median_over_median']:.1f}x**
 
@@ -814,10 +916,7 @@ def main() -> int:
     # value that is. Untimed, and excluded from every reported figure.
     anchor = None if n in KNOWN_PI else anchor_check(interactive)
 
-    py_timings, py_counts = run_series(
-        python_impl.count_primes, n, PYTHON_REPS, "pure Python", interactive)
-    nat_timings, nat_counts = run_series(
-        native_primes.count_primes, n, NATIVE_REPS, "native", interactive)
+    py_timings, py_counts, nat_timings, nat_counts, run_log = run_interleaved(n, interactive)
 
     python_count = py_counts[0]
     native_count = nat_counts[0]
@@ -848,7 +947,9 @@ def main() -> int:
             "python_warmup_runs_discarded": 0,
             "headline_statistic": "median",
             "threads": 1,
+            "run_order": "interleaved (python and native runs alternate)",
         },
+        "run_log": run_log,
         "correctness": {
             "python_count": python_count,
             "native_count": native_count,
