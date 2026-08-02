@@ -1,0 +1,3 @@
+# Build tooling only. Nothing here is imported by python_impl.py, calibrate.py
+# or benchmark.py -- the benchmark itself is stdlib-only by design.
+maturin>=1.7,<2.0

@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.so
+native_impl/target/
+
+# Raw run output is machine-specific; keep the directory, not its contents.
+results/*
+!results/.gitkeep

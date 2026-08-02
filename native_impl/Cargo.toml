@@ -1,0 +1,24 @@
+[package]
+name = "native_primes"
+version = "0.1.0"
+edition = "2021"
+description = "Trial-division prime counter as a native Python extension (PyO3)"
+license = "MIT"
+publish = false
+
+[lib]
+# The Python module is named `native_primes`, not `native_impl`, on purpose:
+# the crate lives in a directory called `native_impl/`, and a same-named
+# directory in the repo root would shadow the installed extension module via
+# Python's implicit namespace packages.
+name = "native_primes"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.29", features = ["extension-module"] }
+
+[profile.release]
+opt-level = 3        # full scalar optimisation of the trial-division loop
+lto = "fat"          # cross-crate inlining; is_prime folds into count_primes
+codegen-units = 1    # no parallel-codegen optimisation barriers
+panic = "abort"      # no unwind tables/landing pads in the hot loop
