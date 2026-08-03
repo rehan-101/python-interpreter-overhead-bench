@@ -37,21 +37,13 @@ ESCAPE_RADIUS_SQUARED = 4.0
 
 
 def mandelbrot_iterations(width: int, max_iter: int) -> int:
-    """Sum the escape-time iteration counts over a ``width`` x ``width`` grid.
+    """Sum escape-time iteration counts over a ``width`` x ``width`` grid.
 
     Each grid point c is iterated with z <- z^2 + c starting from z = 0 until
     either |z|^2 exceeds :data:`ESCAPE_RADIUS_SQUARED` or ``max_iter``
-    iterations have been performed. The per-point iteration count is summed
-    over the whole grid, so the function returns one integer rather than an
-    image -- a single value the Rust implementation can be checked against
-    exactly.
-
-    Args:
-        width: Number of grid points along each axis; the grid is square.
-        max_iter: Maximum iterations per point.
-
-    Returns:
-        The total number of iterations performed across every grid point.
+    iterations have been performed. The per-point count is summed over the
+    whole grid, so this returns one integer rather than an image -- a single
+    value the Rust implementation can be checked against exactly.
     """
     real_span = REAL_MAX - REAL_MIN
     imag_span = IMAG_MAX - IMAG_MIN

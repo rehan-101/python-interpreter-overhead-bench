@@ -16,11 +16,7 @@ from workloads import WORKLOADS, NATIVE_AVAILABLE, NATIVE_IMPORT_ERROR
 
 
 def main() -> int:
-    """Check every workload's anchor against both implementations.
-
-    Returns:
-        Process exit code: 0 if every check passes, 1 otherwise.
-    """
+    """Check every workload's anchor against both implementations."""
     if not NATIVE_AVAILABLE:
         sys.stderr.write(
             f"error: the native extension is not importable ({NATIVE_IMPORT_ERROR}).\n"

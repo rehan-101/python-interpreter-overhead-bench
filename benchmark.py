@@ -77,81 +77,29 @@ class Style:
     """
 
     def __init__(self, enabled: bool) -> None:
-        """Initialise the palette.
-
-        Args:
-            enabled: Whether ANSI sequences should be emitted at all.
-        """
         self.enabled = enabled
 
     def _wrap(self, code: str, text: str) -> str:
-        """Wrap ``text`` in an SGR sequence when styling is enabled.
-
-        Args:
-            code: The SGR parameter string, e.g. ``"1;38;5;45"``.
-            text: The text to wrap.
-
-        Returns:
-            The styled string, or ``text`` unchanged when disabled.
-        """
+        """Wrap ``text`` in SGR sequence ``code`` (e.g. ``"1;38;5;45"``) when enabled."""
         return f"\x1b[{code}m{text}\x1b[0m" if self.enabled else text
 
     def bold(self, text: str) -> str:
-        """Render ``text`` bold.
-
-        Args:
-            text: Input text.
-
-        Returns:
-            Styled text.
-        """
         return self._wrap("1", text)
 
     def dim(self, text: str) -> str:
-        """Render ``text`` dim.
-
-        Args:
-            text: Input text.
-
-        Returns:
-            Styled text.
-        """
         return self._wrap("2", text)
 
     def fg(self, color: int, text: str, bold: bool = False) -> str:
-        """Render ``text`` in a 256-color foreground.
-
-        Args:
-            color: xterm-256 color index.
-            text: Input text.
-            bold: Whether to also embolden.
-
-        Returns:
-            Styled text.
-        """
+        """Render ``text`` in 256-color foreground ``color`` (an xterm-256 index)."""
         return self._wrap(f"{'1;' if bold else ''}38;5;{color}", text)
 
     def banner(self, text: str) -> str:
-        """Render ``text`` as high-contrast reversed video.
-
-        Args:
-            text: Input text.
-
-        Returns:
-            Styled text.
-        """
+        """Render ``text`` as high-contrast reversed video."""
         return self._wrap("1;38;5;231;48;5;22", text)
 
 
 def visible_len(text: str) -> int:
-    """Length of ``text`` ignoring ANSI escape sequences.
-
-    Args:
-        text: Possibly styled text.
-
-    Returns:
-        Number of printable columns.
-    """
+    """Length of ``text`` ignoring ANSI escape sequences."""
     return len(ANSI_RE.sub("", text))
 
 
@@ -172,13 +120,6 @@ class Progress:
     FRAMES = "-\\|/"
 
     def __init__(self, label: str, interactive: bool, expected_s: Optional[float] = None) -> None:
-        """Configure the indicator.
-
-        Args:
-            label: Short description of the running work.
-            interactive: Whether stdout can be repainted with ``\\r``.
-            expected_s: Optional expected duration, shown as context.
-        """
         self.label = label
         self.interactive = interactive
         self.expected_s = expected_s
@@ -203,11 +144,7 @@ class Progress:
             i += 1
 
     def __enter__(self) -> "Progress":
-        """Start the indicator.
-
-        Returns:
-            This instance.
-        """
+        """Start the indicator, returning self."""
         self._start = time.perf_counter()
         if self.interactive:
             self._thread = threading.Thread(target=self._run, daemon=True)
@@ -234,15 +171,7 @@ class Progress:
 # --------------------------------------------------------------------------
 
 def time_call(fn: Callable[[int], int], size: int) -> Tuple[float, int]:
-    """Time a single call with ``time.perf_counter``.
-
-    Args:
-        fn: Callable taking the size knob and returning the workload's result.
-        size: Value of the size knob.
-
-    Returns:
-        ``(elapsed_seconds, returned_value)``.
-    """
+    """Time a single call with ``time.perf_counter``, returning ``(elapsed, value)``."""
     start = time.perf_counter()
     value = fn(size)
     return time.perf_counter() - start, value
@@ -256,13 +185,7 @@ def interleaved_schedule(py_reps: int, native_reps: int) -> List[str]:
     SMT machine, a background process sharing a physical core costs ~20% and
     would land entirely on whichever side happened to be running. Interleaving
     distributes such interference across both sides instead of biasing one.
-
-    Args:
-        py_reps: Number of pure-Python repetitions.
-        native_reps: Number of native repetitions.
-
-    Returns:
-        A list of ``"python"`` / ``"native"`` labels in execution order.
+    Returns a list of ``"python"`` / ``"native"`` labels in execution order.
     """
     total = py_reps + native_reps
     schedule: List[str] = []
@@ -282,11 +205,7 @@ def interleaved_schedule(py_reps: int, native_reps: int) -> List[str]:
 
 
 def load_average() -> Optional[float]:
-    """Return the 1-minute load average, if the platform exposes one.
-
-    Returns:
-        The load average, or None.
-    """
+    """Return the 1-minute load average, or None if the platform lacks one."""
     try:
         return os.getloadavg()[0]
     except (OSError, AttributeError):
@@ -298,14 +217,8 @@ def run_interleaved(
 ) -> Tuple[List[float], List[int], List[float], List[int], List[Dict[str, Any]]]:
     """Execute the interleaved measurement schedule for one workload.
 
-    Args:
-        workload: The workload to measure.
-        size: Value of the workload's size knob.
-        interactive: Whether the terminal supports a live progress line.
-
-    Returns:
-        ``(py_timings, py_values, native_timings, native_values, run_log)``,
-        where ``run_log`` records every run in execution order.
+    Returns ``(py_timings, py_values, native_timings, native_values, run_log)``,
+    where ``run_log`` records every run in execution order.
     """
     implementations: Dict[str, Callable[[int], int]] = {
         "python": workload.run_python,
@@ -344,13 +257,6 @@ def run_anchor(anchor: Anchor, interactive: bool) -> Dict[str, Any]:
 
     This runs outside the timed section and its duration is deliberately not
     reported anywhere.
-
-    Args:
-        anchor: The anchor to check.
-        interactive: Whether the terminal supports a live progress line.
-
-    Returns:
-        Mapping describing the anchor check and whether it passed.
     """
     with Progress(f"verifying against {anchor.description}", interactive):
         python_value = anchor.run_python()
@@ -366,14 +272,7 @@ def run_anchor(anchor: Anchor, interactive: bool) -> Dict[str, Any]:
 
 
 def summarize(timings: Sequence[float]) -> Dict[str, float]:
-    """Summarise a series of timings.
-
-    Args:
-        timings: Measured durations in seconds.
-
-    Returns:
-        Mapping with median, min, max, mean and the max/min spread.
-    """
+    """Summarise a series of timings: median, min, max, mean, and max/min spread."""
     return {
         "median": statistics.median(timings),
         "min": min(timings),
@@ -388,14 +287,7 @@ def summarize(timings: Sequence[float]) -> Dict[str, float]:
 # --------------------------------------------------------------------------
 
 def _read(path: str) -> Optional[str]:
-    """Read a small text file, returning None if unavailable.
-
-    Args:
-        path: Filesystem path.
-
-    Returns:
-        Stripped file contents, or None.
-    """
+    """Read a small text file, returning stripped contents or None if unavailable."""
     try:
         return Path(path).read_text().strip()
     except OSError:
@@ -403,14 +295,7 @@ def _read(path: str) -> Optional[str]:
 
 
 def _command(args: Sequence[str]) -> Optional[str]:
-    """Run a command and return its first line of output.
-
-    Args:
-        args: Argument vector.
-
-    Returns:
-        First stdout line, or None if the command is missing or fails.
-    """
+    """Run a command, returning its first stdout line or None if it fails."""
     try:
         out = subprocess.run(args, capture_output=True, text=True, timeout=15, check=True)
     except (OSError, subprocess.SubprocessError):
@@ -419,11 +304,7 @@ def _command(args: Sequence[str]) -> Optional[str]:
 
 
 def cpu_model() -> str:
-    """Return the CPU model name.
-
-    Returns:
-        Model string, or a platform fallback.
-    """
+    """Return the CPU model name, or a platform fallback."""
     info = _read("/proc/cpuinfo")
     if info:
         match = re.search(r"^model name\s*:\s*(.+)$", info, re.M)
@@ -437,11 +318,7 @@ def cpu_model() -> str:
 
 
 def core_counts() -> Tuple[Optional[int], Optional[int]]:
-    """Return physical and logical core counts.
-
-    Returns:
-        ``(physical, logical)``; either may be None if undeterminable.
-    """
+    """Return ``(physical, logical)`` core counts; either may be None."""
     logical = os.cpu_count()
     physical: Optional[int] = None
     info = _read("/proc/cpuinfo")
@@ -468,11 +345,7 @@ def core_counts() -> Tuple[Optional[int], Optional[int]]:
 
 
 def os_description() -> str:
-    """Return an OS name and version string.
-
-    Returns:
-        Human-readable OS description.
-    """
+    """Return a human-readable OS name and version string."""
     system = platform.system()
     if system == "Linux":
         try:
@@ -486,11 +359,7 @@ def os_description() -> str:
 
 
 def cpu_frequency_policy() -> Dict[str, Optional[str]]:
-    """Return CPU frequency scaling context, if the kernel exposes it.
-
-    Returns:
-        Mapping with ``governor`` and ``max_mhz`` (either may be None).
-    """
+    """Return ``{"governor", "max_mhz"}`` if the kernel exposes them (either may be None)."""
     governor = _read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
     max_khz = _read("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
     max_mhz = f"{int(max_khz) / 1000:.0f}" if max_khz and max_khz.isdigit() else None
@@ -498,11 +367,7 @@ def cpu_frequency_policy() -> Dict[str, Optional[str]]:
 
 
 def git_commit() -> Optional[str]:
-    """Return the current git commit hash, if this is a git checkout.
-
-    Returns:
-        Full commit SHA, or None.
-    """
+    """Return the current git commit SHA, or None if this isn't a checkout."""
     try:
         out = subprocess.run(
             ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
@@ -514,11 +379,7 @@ def git_commit() -> Optional[str]:
 
 
 def machine_info() -> Dict[str, Any]:
-    """Collect machine and toolchain metadata for the report.
-
-    Returns:
-        Mapping of provenance fields.
-    """
+    """Collect machine and toolchain provenance fields for the report."""
     physical, logical = core_counts()
     return {
         "cpu_model": cpu_model(),
@@ -554,11 +415,7 @@ INTEGER_DIV_RE = re.compile(r"^i?div[qlwb]?$")
 
 
 def native_library_path() -> Optional[Path]:
-    """Locate the compiled extension module on disk.
-
-    Returns:
-        Path to the shared object, or None if it cannot be found.
-    """
+    """Locate the compiled extension module on disk, or None if not found."""
     module_file = getattr(native_primes, "__file__", None)
     if not module_file:
         return None
@@ -583,9 +440,6 @@ def scan_instruction_mix() -> Dict[str, Any]:
     This is a heuristic, and it is reported as one -- but it answers the
     question that matters directly from the shipped binary: are there packed
     SIMD instructions in the float kernel, or not?
-
-    Returns:
-        Mapping describing what was found, including an ``available`` flag.
     """
     library = native_library_path()
     if library is None:
@@ -633,14 +487,8 @@ def scan_instruction_mix() -> Dict[str, Any]:
                   if "pyo3" in sym.lower() or "trampoline" in sym.lower()}
 
     def pick(metric: str) -> Optional[Dict[str, Any]]:
-        """Return the PyO3 entry point with the highest count of ``metric``.
-
-        Args:
-            metric: Key to maximise.
-
-        Returns:
-            A record for the winning function, or None if none contain it.
-        """
+        """Return the PyO3 entry point with the highest count of ``metric``,
+        or None if none contain it."""
         best = max(candidates.items(), key=lambda kv: kv[1][metric], default=None)
         if best is None or best[1][metric] == 0:
             return None
@@ -664,11 +512,7 @@ def scan_instruction_mix() -> Dict[str, Any]:
 
 
 def native_build_info() -> Dict[str, Any]:
-    """Collect what the extension was compiled with and what it compiled to.
-
-    Returns:
-        Mapping with the compile-time target features and a disassembly scan.
-    """
+    """Collect the compile-time target features and a disassembly scan."""
     try:
         features = dict(native_primes.build_info())
     except (AttributeError, TypeError) as exc:  # pragma: no cover - old build
@@ -681,14 +525,7 @@ def native_build_info() -> Dict[str, Any]:
 
 
 def vectorization_verdict(build: Dict[str, Any]) -> Tuple[str, str]:
-    """Summarise the auto-vectorization finding for display.
-
-    Args:
-        build: Mapping as returned by :func:`native_build_info`.
-
-    Returns:
-        ``(verdict, detail)`` -- a short verdict and a one-line explanation.
-    """
+    """Summarise the auto-vectorization finding as ``(verdict, detail)``."""
     mix = build.get("instruction_mix", {})
     if not mix.get("available"):
         return "unknown", str(mix.get("reason", "disassembly unavailable"))
@@ -708,38 +545,17 @@ def vectorization_verdict(build: Dict[str, Any]) -> Tuple[str, str]:
 # --------------------------------------------------------------------------
 
 def box_top(style: Style) -> str:
-    """Return the top border of a report box.
-
-    Args:
-        style: Active style.
-
-    Returns:
-        Rendered line.
-    """
+    """Return the top border of a report box."""
     return style.fg(240, "┌" + "─" * (INNER + 2) + "┐")
 
 
 def box_bottom(style: Style) -> str:
-    """Return the bottom border of a report box.
-
-    Args:
-        style: Active style.
-
-    Returns:
-        Rendered line.
-    """
+    """Return the bottom border of a report box."""
     return style.fg(240, "└" + "─" * (INNER + 2) + "┘")
 
 
 def box_rule(style: Style) -> str:
-    """Return an internal horizontal rule.
-
-    Args:
-        style: Active style.
-
-    Returns:
-        Rendered line.
-    """
+    """Return an internal horizontal rule."""
     return style.fg(240, "├" + "─" * (INNER + 2) + "┤")
 
 
@@ -749,13 +565,6 @@ def box_row(style: Style, content: str = "") -> str:
     Content wider than the box is truncated rather than allowed to break the
     border, which can only happen for unstyled text (styled values are short
     by construction).
-
-    Args:
-        style: Active style.
-        content: Possibly styled row content.
-
-    Returns:
-        Rendered line, padded or truncated to the box width.
     """
     if visible_len(content) > INNER and not ANSI_RE.search(content):
         content = content[:INNER - 1] + "…"
@@ -765,29 +574,13 @@ def box_row(style: Style, content: str = "") -> str:
 
 
 def box_banner(style: Style, content: str) -> str:
-    """Return a full-width, high-contrast banner row.
-
-    Args:
-        style: Active style.
-        content: Plain (unstyled) content, centred within the box.
-
-    Returns:
-        Rendered line.
-    """
+    """Return a full-width, high-contrast banner row (``content`` is plain, unstyled)."""
     bar = style.fg(240, "│")
     return f"{bar}{style.banner(content.center(INNER + 2))}{bar}"
 
 
 def section(style: Style, title: str) -> str:
-    """Return a section heading row.
-
-    Args:
-        style: Active style.
-        title: Heading text.
-
-    Returns:
-        Rendered line.
-    """
+    """Return a section heading row."""
     return box_row(style, style.fg(45, title.upper(), bold=True))
 
 
@@ -796,15 +589,6 @@ def field(style: Style, key: str, value: str, key_width: int = 25) -> str:
 
     Wrapping is applied only to unstyled values; styled ones are short status
     words that always fit, and rewrapping them would split escape sequences.
-
-    Args:
-        style: Active style.
-        key: Field label.
-        value: Field value.
-        key_width: Column width reserved for the label.
-
-    Returns:
-        One or more rendered lines separated by newlines.
     """
     label = key.ljust(key_width) if len(key) < key_width else key + " "
     avail = INNER - 2 - len(label)
@@ -818,45 +602,21 @@ def field(style: Style, key: str, value: str, key_width: int = 25) -> str:
 
 
 def fmt_seconds(value: float) -> str:
-    """Format a duration with a fixed number of significant digits.
-
-    Args:
-        value: Duration in seconds.
-
-    Returns:
-        Formatted string with unit.
-    """
+    """Format a duration with a fixed number of significant digits."""
     if value >= 1.0:
         return f"{value:.3f} s"
     return f"{value * 1000:.2f} ms"
 
 
 def spread_note(style: Style, ratio: float) -> str:
-    """Render a run-to-run spread with a quality verdict.
-
-    Args:
-        style: Active style.
-        ratio: Slowest run divided by fastest run.
-
-    Returns:
-        Styled string stating the ratio and whether it is acceptable.
-    """
+    """Render a run-to-run spread (slowest/fastest) with a quality verdict."""
     if ratio <= SPREAD_WARN_RATIO:
         return f"{ratio:.3f}x  " + style.fg(46, "(quiet machine)")
     return f"{ratio:.3f}x  " + style.fg(214, "(NOISY - see note below)")
 
 
 def render_workload_report(style: Style, entry: Dict[str, Any], machine: Dict[str, Any]) -> str:
-    """Render the boxed report for one workload.
-
-    Args:
-        style: Active style.
-        entry: One workload's results mapping.
-        machine: Machine metadata mapping.
-
-    Returns:
-        The complete multi-line report.
-    """
+    """Render the complete boxed report for one workload."""
     corr = entry["correctness"]
     py = entry["python"]["summary"]
     nat = entry["native"]["summary"]
@@ -950,15 +710,7 @@ def render_workload_report(style: Style, entry: Dict[str, Any], machine: Dict[st
 
 
 def render_summary(style: Style, report: Dict[str, Any]) -> str:
-    """Render the combined side-by-side summary box.
-
-    Args:
-        style: Active style.
-        report: The full results mapping.
-
-    Returns:
-        The complete multi-line summary.
-    """
+    """Render the combined side-by-side summary box for both workloads."""
     header = f"  {'WORKLOAD':<12}{'BOUND BY':<17}{'PYTHON':>12}{'NATIVE':>12}{'SPEEDUP':>11}"
     lines: List[str] = [
         box_top(style),
@@ -987,14 +739,7 @@ def render_summary(style: Style, report: Dict[str, Any]) -> str:
 
 
 def render_markdown(report: Dict[str, Any]) -> str:
-    """Render the human-readable Markdown summary.
-
-    Args:
-        report: The full results mapping.
-
-    Returns:
-        Markdown document text.
-    """
+    """Render the human-readable Markdown summary (``results/results.md``)."""
     m = report["machine"]
     verdict, detail = vectorization_verdict(report["native_build"])
 
@@ -1091,14 +836,8 @@ def render_markdown(report: Dict[str, Any]) -> str:
 # --------------------------------------------------------------------------
 
 def load_config() -> Dict[str, Any]:
-    """Load ``config.json`` and validate it covers every workload.
-
-    Returns:
-        Mapping of workload key to its stored parameters.
-
-    Raises:
-        SystemExit: If the file is missing, malformed, or incomplete.
-    """
+    """Load ``config.json``, exiting with a helpful message if it is missing,
+    malformed, or does not cover every workload."""
     if not CONFIG_PATH.exists():
         sys.stderr.write("error: config.json not found. Run:  python calibrate.py\n")
         raise SystemExit(2)
@@ -1134,18 +873,7 @@ def load_config() -> Dict[str, Any]:
 def benchmark_workload(
     workload: Workload, size: int, params: Dict[str, Any], style: Style, interactive: bool
 ) -> Dict[str, Any]:
-    """Measure one workload end to end.
-
-    Args:
-        workload: The workload to measure.
-        size: Value of its size knob.
-        params: The stored configuration parameters.
-        style: Active style, for the progress header.
-        interactive: Whether the terminal supports a live progress line.
-
-    Returns:
-        The workload's results mapping.
-    """
+    """Measure one workload end to end, returning its results mapping."""
     print()
     print(style.bold(f"[{workload.key}] {workload.describe_params(size)}  "
                      f"({PYTHON_REPS} pure-Python runs, {NATIVE_REPS} native runs)"))
@@ -1234,11 +962,7 @@ def benchmark_workload(
 
 
 def main() -> int:
-    """Run every workload end to end.
-
-    Returns:
-        Process exit code: 0 if all correctness checks pass, 1 otherwise.
-    """
+    """Run every workload end to end. Returns 0 if all correctness checks pass, else 1."""
     config = load_config()
 
     interactive = sys.stdout.isatty()

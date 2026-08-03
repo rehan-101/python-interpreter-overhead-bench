@@ -17,18 +17,9 @@ from __future__ import annotations
 
 
 def is_prime(candidate: int) -> bool:
-    """Return True if ``candidate`` is prime, by trial division.
-
-    Divides ``candidate`` by 2 and then by successive odd divisors while
-    ``divisor * divisor <= candidate`` (i.e. up to floor(sqrt(candidate))),
-    returning as soon as a factor is found.
-
-    Args:
-        candidate: The integer to test.
-
-    Returns:
-        True if ``candidate`` is prime, False otherwise.
-    """
+    """Trial-division primality test: divide by 2, then successive odd
+    divisors while ``divisor * divisor <= candidate``, returning as soon as a
+    factor is found."""
     if candidate < 2:
         return False
     if candidate == 2:
@@ -44,19 +35,8 @@ def is_prime(candidate: int) -> bool:
 
 
 def count_primes(limit: int) -> int:
-    """Count the primes strictly below ``limit``.
-
-    Tests 2 explicitly, then every odd candidate below ``limit`` with
-    :func:`is_prime`. This is pi(limit) for every ``limit`` used here, because
-    none of the reference values in the benchmark's pi(x) table is itself
-    prime.
-
-    Args:
-        limit: Exclusive upper bound of the search.
-
-    Returns:
-        The number of primes p with 2 <= p < ``limit``.
-    """
+    """Count the primes strictly below ``limit``: pi(limit), since none of the
+    reference values in the benchmark's pi(x) table is itself prime."""
     if limit <= 2:
         return 0
     count = 1  # accounts for the only even prime, 2

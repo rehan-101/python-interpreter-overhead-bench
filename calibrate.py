@@ -65,21 +65,13 @@ REFINE_MAX_ROUNDS = 2
 
 
 def time_python(workload: Workload, size: int, reps: int = PROBE_REPS) -> Tuple[float, int]:
-    """Time a workload's pure-Python side and return the fastest of ``reps`` runs.
+    """Time a workload's pure-Python side, returning ``(fastest_seconds, result)``.
 
     The minimum, not the mean, is the right estimator here: a probe can only be
     slowed by interference (frequency scaling, another process, a scheduler
     preemption), never sped up, so the fastest run is the closest available
     estimate of the machine's actual throughput. One stray slow probe would
     otherwise distort the exponent fit and push the size out of the window.
-
-    Args:
-        workload: The workload to time.
-        size: Value of the workload's size knob.
-        reps: Number of repetitions; the fastest is returned.
-
-    Returns:
-        ``(fastest_elapsed_seconds, result)``.
     """
     best = math.inf
     result = 0
@@ -93,15 +85,8 @@ def time_python(workload: Workload, size: int, reps: int = PROBE_REPS) -> Tuple[
 def collect_probes(
     workload: Workload, min_seconds: float = MIN_PROBE_SECONDS
 ) -> List[Tuple[int, float]]:
-    """Time the pure-Python side at doubling sizes until it runs long enough.
-
-    Args:
-        workload: The workload to probe.
-        min_seconds: Stop once a probe reaches this duration.
-
-    Returns:
-        A list of ``(size, seconds)`` samples in increasing order of size.
-    """
+    """Time the pure-Python side at doubling sizes until a probe reaches
+    ``min_seconds``, returning the ``(size, seconds)`` samples collected."""
     samples: List[Tuple[int, float]] = []
     size = workload.probe_start
     while True:
@@ -120,16 +105,9 @@ def fit_exponent(
     """Least-squares fit of the work-growth exponent in log-log space.
 
     Fitting across every usable probe rather than differencing the last two
-    keeps a single noisy sample from dominating the result.
-
-    Args:
-        workload: The workload being calibrated, for its exponent clamps.
-        samples: ``(size, seconds)`` pairs, in increasing order of size.
-
-    Returns:
-        ``(exponent, was_clamped)``. The exponent is clamped into the
-        workload's bounds; a fit outside that range is treated as noise and the
-        clamped value is used.
+    keeps a single noisy sample from dominating the result. Returns
+    ``(exponent, was_clamped)``: the exponent is clamped into the workload's
+    bounds, and a fit outside that range is treated as noise.
     """
     usable = [(n, t) for n, t in samples if t >= FIT_MIN_SECONDS]
     if len(usable) < 2:
@@ -151,19 +129,9 @@ def fit_exponent(
 def extrapolate_size(
     workload: Workload, size_ref: int, t_ref: float, exponent: float, target_s: float
 ) -> int:
-    """Extrapolate the size whose pure-Python runtime is ``target_s``.
-
-    Args:
-        workload: The workload being calibrated, for its rounding granularity.
-        size_ref: Reference size.
-        t_ref: Measured runtime at ``size_ref`` in seconds.
-        exponent: Growth exponent of total work vs size.
-        target_s: Desired runtime in seconds.
-
-    Returns:
-        The extrapolated size, rounded to a multiple of the workload's
-        granularity (a whole thousand for primes, exactly as before).
-    """
+    """Extrapolate the size whose pure-Python runtime is ``target_s``, rounded
+    to a multiple of the workload's granularity (a whole thousand for primes,
+    exactly as before)."""
     scaled = size_ref * (target_s / t_ref) ** (1.0 / exponent)
     step = workload.size_granularity
     return max(step, int(round(scaled / step)) * step)
@@ -178,18 +146,8 @@ def refine(
     exponent is only locally constant, which leaves a pure extrapolation
     reading low at this distance. Measuring once at the candidate and refitting
     the exponent against that point closes the gap, because the fit is then
-    anchored next to the target rather than a decade away.
-
-    Args:
-        workload: The workload being calibrated.
-        size: Candidate size from the initial extrapolation.
-        size_ref: Largest probe size.
-        t_ref: Runtime at ``size_ref`` in seconds.
-        exponent: Initial growth exponent.
-
-    Returns:
-        ``(size, measured_seconds, exponent)`` for the final candidate. The
-        measurement corresponds to the returned size.
+    anchored next to the target rather than a decade away. Returns
+    ``(size, measured_seconds, exponent)`` for the final candidate.
     """
     for round_index in range(1, REFINE_MAX_ROUNDS + 1):
         elapsed, _ = time_python(workload, size, reps=1)
@@ -208,11 +166,7 @@ def refine(
 
 
 def cpu_model() -> str:
-    """Return a human-readable CPU model string for provenance.
-
-    Returns:
-        The CPU model name, or a platform fallback if it cannot be determined.
-    """
+    """Return a human-readable CPU model string, or a platform fallback."""
     cpuinfo = Path("/proc/cpuinfo")
     if cpuinfo.exists():
         match = re.search(r"^model name\s*:\s*(.+)$", cpuinfo.read_text(), re.M)
@@ -222,14 +176,7 @@ def cpu_model() -> str:
 
 
 def calibrate_workload(workload: Workload) -> Dict[str, Any]:
-    """Calibrate one workload and return its configuration entry.
-
-    Args:
-        workload: The workload to calibrate.
-
-    Returns:
-        The configuration entry to store under this workload's key.
-    """
+    """Calibrate one workload, returning the config entry for its key."""
     print()
     print(f"=== {workload.title} ===")
     print(f"  {workload.characterization}")
@@ -278,9 +225,6 @@ def load_existing_config() -> Dict[str, Any]:
     "calibrated_at"}``. That N is preserved as the primes entry rather than
     discarded, so adding the second workload does not silently re-calibrate --
     and therefore does not change -- the already-reported primes result.
-
-    Returns:
-        The parsed configuration, in the current per-workload layout.
     """
     if not CONFIG_PATH.exists():
         return {"schema_version": CONFIG_SCHEMA_VERSION, "workloads": {}}
@@ -305,14 +249,7 @@ def load_existing_config() -> Dict[str, Any]:
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    """Parse command-line arguments.
-
-    Args:
-        argv: Argument vector, or None to read ``sys.argv``.
-
-    Returns:
-        The parsed arguments.
-    """
+    """Parse command-line arguments (``argv`` defaults to ``sys.argv``)."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--workload", choices=[w.key for w in WORKLOADS] + ["all"],
                         default="all", help="which workload to calibrate")
@@ -324,14 +261,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Calibrate the requested workloads and write ``config.json``.
-
-    Args:
-        argv: Argument vector, or None to read ``sys.argv``.
-
-    Returns:
-        Process exit code: 0 on success.
-    """
+    """Calibrate the requested workloads and write ``config.json``."""
     args = parse_args(argv)
     config = load_existing_config()
     entries: Dict[str, Any] = config.setdefault("workloads", {})

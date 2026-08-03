@@ -64,15 +64,7 @@ MANDELBROT_MAX_ITER = 100
 
 @dataclass(frozen=True)
 class Anchor:
-    """An untimed correctness check against a value fixed outside the run.
-
-    Attributes:
-        description: Human-readable name of the reference, e.g. ``pi(1,000,000)``.
-        expected: The value both implementations must reproduce.
-        run_python: Callable returning the pure-Python result.
-        run_native: Callable returning the native result.
-        params: Parameters of the reference case, for the JSON record.
-    """
+    """An untimed correctness check against a value fixed outside the run."""
 
     description: str
     expected: int
@@ -82,14 +74,7 @@ class Anchor:
 
 
 def load_golden_values() -> Dict[str, Dict[str, int]]:
-    """Load the committed golden reference values.
-
-    Returns:
-        The parsed contents of ``golden_values.json``.
-
-    Raises:
-        FileNotFoundError: If the golden file is missing from the checkout.
-    """
+    """Load the committed golden reference values from ``golden_values.json``."""
     if not GOLDEN_PATH.exists():
         raise FileNotFoundError(
             f"{GOLDEN_PATH.name} is missing; it is committed to the repository "
@@ -99,21 +84,7 @@ def load_golden_values() -> Dict[str, Dict[str, int]]:
 
 
 class Workload:
-    """One benchmarked task: a Python implementation and its native twin.
-
-    Attributes:
-        key: Stable identifier used in ``config.json`` and ``results.json``.
-        title: Display title for the report box.
-        characterization: One-line summary of what bounds the task.
-        characterization_short: Two-word form used in the summary table.
-        algorithm: Description of the algorithm for the report.
-        size_label: Name of the scalar knob calibration scales.
-        nominal_exponent: Expected growth exponent of work vs the size knob.
-        exponent_min: Lower clamp for a fitted exponent.
-        exponent_max: Upper clamp for a fitted exponent.
-        probe_start: Smallest size the calibrator probes.
-        probe_max: Largest size the calibrator will probe.
-    """
+    """One benchmarked task: a Python implementation and its native twin."""
 
     def __init__(
         self,
@@ -130,24 +101,8 @@ class Workload:
         probe_max: int,
         size_granularity: int,
     ) -> None:
-        """Store the workload's descriptive and calibration metadata.
-
-        Args:
-            key: Stable identifier.
-            title: Display title.
-            characterization: One-line bound summary.
-            characterization_short: Two-word form used in the summary table.
-            algorithm: Algorithm description.
-            size_label: Name of the size knob.
-            nominal_exponent: Expected growth exponent.
-            exponent_min: Lower clamp for the fitted exponent.
-            exponent_max: Upper clamp for the fitted exponent.
-            probe_start: Smallest probe size.
-            probe_max: Largest probe size.
-            size_granularity: Calibrated sizes are rounded to a multiple of
-                this, so a configured size reads as a deliberate choice rather
-                than noise.
-        """
+        # size_granularity: calibrated sizes are rounded to a multiple of this,
+        # so a configured size reads as a deliberate choice rather than noise.
         self.key = key
         self.title = title
         self.characterization = characterization
@@ -164,25 +119,11 @@ class Workload:
     # -- execution ---------------------------------------------------------
 
     def run_python(self, size: int) -> int:
-        """Run the pure-Python implementation.
-
-        Args:
-            size: Value of the size knob.
-
-        Returns:
-            The workload's integer result.
-        """
+        """Run the pure-Python implementation at ``size``."""
         raise NotImplementedError
 
     def run_native(self, size: int) -> int:
-        """Run the native implementation.
-
-        Args:
-            size: Value of the size knob.
-
-        Returns:
-            The workload's integer result.
-        """
+        """Run the native implementation at ``size``."""
         raise NotImplementedError
 
     # -- calibration hooks -------------------------------------------------
@@ -190,81 +131,34 @@ class Workload:
     def snap(self, size: int) -> Tuple[int, bool, str]:
         """Optionally adjust a calibrated size to a more verifiable value.
 
-        Args:
-            size: The calibrated size knob.
-
-        Returns:
-            ``(size, snapped, note)``.
+        Returns ``(size, snapped, note)``.
         """
         return size, False, ""
 
     def config_params(self, size: int) -> Dict[str, int]:
-        """Render the size knob as the parameters stored in ``config.json``.
-
-        Args:
-            size: Value of the size knob.
-
-        Returns:
-            Mapping of parameter names to values.
-        """
+        """Render the size knob as the parameters stored in ``config.json``."""
         raise NotImplementedError
 
     def size_from_params(self, params: Dict[str, int]) -> int:
-        """Recover the size knob from stored configuration parameters.
-
-        Args:
-            params: Mapping as produced by :meth:`config_params`.
-
-        Returns:
-            The size knob.
-        """
+        """Recover the size knob from parameters produced by :meth:`config_params`."""
         raise NotImplementedError
 
     def describe_params(self, size: int) -> str:
-        """Describe the run parameters for a report row.
-
-        Args:
-            size: Value of the size knob.
-
-        Returns:
-            Human-readable parameter description.
-        """
+        """Describe the run parameters for a report row."""
         raise NotImplementedError
 
     # -- correctness -------------------------------------------------------
 
     def validate_params(self, params: Dict[str, int]) -> None:
-        """Check stored configuration against this build's fixed constants.
-
-        Args:
-            params: Mapping as produced by :meth:`config_params`.
-
-        Raises:
-            ValueError: If the stored configuration cannot be run as written.
-        """
+        """Raise ``ValueError`` if stored configuration cannot be run as written."""
         return None
 
     def known_value(self, size: int) -> Optional[int]:
-        """Return a published expected result for this size, if one exists.
-
-        Args:
-            size: Value of the size knob.
-
-        Returns:
-            The expected result, or None when nothing is published for it.
-        """
+        """Return a published expected result for this size, or None."""
         return None
 
     def anchor(self, size: int) -> Optional[Anchor]:
-        """Return an untimed correctness anchor for this run, if needed.
-
-        Args:
-            size: Value of the size knob.
-
-        Returns:
-            An :class:`Anchor`, or None when the run is already checkable
-            against a published value at its own size.
-        """
+        """Return an untimed correctness anchor for this run, if needed."""
         return None
 
 
@@ -272,7 +166,6 @@ class PrimesWorkload(Workload):
     """Prime counting below N by trial division: bound by integer division."""
 
     def __init__(self) -> None:
-        """Configure the primes workload with its original constants."""
         super().__init__(
             key="primes",
             title="PRIME COUNTING BY TRIAL DIVISION",
@@ -292,36 +185,12 @@ class PrimesWorkload(Workload):
         )
 
     def run_python(self, size: int) -> int:
-        """Count primes below ``size`` in pure Python.
-
-        Args:
-            size: Exclusive upper bound N.
-
-        Returns:
-            The number of primes below N.
-        """
         return python_impl.count_primes(size)
 
     def run_native(self, size: int) -> int:
-        """Count primes below ``size`` in the native extension.
-
-        Args:
-            size: Exclusive upper bound N.
-
-        Returns:
-            The number of primes below N.
-        """
         return native_primes.count_primes(size)
 
     def snap(self, size: int) -> Tuple[int, bool, str]:
-        """Snap N to the nearest pi(x) reference point if it is close enough.
-
-        Args:
-            size: The calibrated N.
-
-        Returns:
-            ``(size, snapped, note)``.
-        """
         nearest = min(KNOWN_PI, key=lambda k: abs(k - size))
         if abs(nearest - size) <= SNAP_TOLERANCE * size:
             return nearest, True, (f"pi(N) = {KNOWN_PI[nearest]:,} is published, "
@@ -330,58 +199,19 @@ class PrimesWorkload(Workload):
                              "benchmark.py will anchor on pi(1,000,000) instead")
 
     def config_params(self, size: int) -> Dict[str, int]:
-        """Store N.
-
-        Args:
-            size: The calibrated N.
-
-        Returns:
-            ``{"n": size}``.
-        """
         return {"n": size}
 
     def size_from_params(self, params: Dict[str, int]) -> int:
-        """Read N back from configuration.
-
-        Args:
-            params: Stored parameters.
-
-        Returns:
-            The configured N.
-        """
         return int(params["n"])
 
     def describe_params(self, size: int) -> str:
-        """Describe N for the report.
-
-        Args:
-            size: The configured N.
-
-        Returns:
-            Formatted parameter string.
-        """
         return f"N = {size:,}"
 
     def known_value(self, size: int) -> Optional[int]:
-        """Return the published pi(N) when N is tabulated.
-
-        Args:
-            size: The configured N.
-
-        Returns:
-            pi(N), or None.
-        """
         return KNOWN_PI.get(size)
 
     def anchor(self, size: int) -> Optional[Anchor]:
-        """Anchor on pi(10^6) when N itself is not tabulated.
-
-        Args:
-            size: The configured N.
-
-        Returns:
-            An anchor, or None if pi(N) is already published for this N.
-        """
+        """Anchor on pi(10^6) when N itself is not tabulated."""
         if size in KNOWN_PI:
             return None
         return Anchor(
@@ -397,12 +227,9 @@ class MandelbrotWorkload(Workload):
     """Mandelbrot escape-time counting: bound by cheap float multiply/add."""
 
     def __init__(self) -> None:
-        """Configure the Mandelbrot workload.
-
-        Total work is proportional to width^2 for a fixed ``max_iter``, so the
-        nominal exponent is 2.0 and the clamp range brackets it loosely enough
-        to absorb the mild drift caused by the escape-test early exit.
-        """
+        # Total work is proportional to width^2 for a fixed max_iter, so the
+        # nominal exponent is 2.0; the clamp range brackets it loosely enough
+        # to absorb the mild drift caused by the escape-test early exit.
         super().__init__(
             key="mandelbrot",
             title="MANDELBROT ESCAPE-TIME COUNTING",
@@ -420,75 +247,26 @@ class MandelbrotWorkload(Workload):
         )
 
     def run_python(self, size: int) -> int:
-        """Sum escape iterations over a ``size`` x ``size`` grid in Python.
-
-        Args:
-            size: Grid width W.
-
-        Returns:
-            Total iterations across the grid.
-        """
         return mandelbrot_impl.mandelbrot_iterations(size, MANDELBROT_MAX_ITER)
 
     def run_native(self, size: int) -> int:
-        """Sum escape iterations over a ``size`` x ``size`` grid natively.
-
-        Args:
-            size: Grid width W.
-
-        Returns:
-            Total iterations across the grid.
-        """
         return native_primes.mandelbrot_iterations(size, MANDELBROT_MAX_ITER)
 
     def config_params(self, size: int) -> Dict[str, int]:
-        """Store the grid width and the fixed iteration cap.
-
-        Args:
-            size: Grid width W.
-
-        Returns:
-            ``{"width": size, "max_iter": MANDELBROT_MAX_ITER}``.
-        """
         return {"width": size, "max_iter": MANDELBROT_MAX_ITER}
 
     def size_from_params(self, params: Dict[str, int]) -> int:
-        """Read the grid width back from configuration.
-
-        Args:
-            params: Stored parameters.
-
-        Returns:
-            The configured grid width.
-        """
         return int(params["width"])
 
     def describe_params(self, size: int) -> str:
-        """Describe the grid for the report.
-
-        Args:
-            size: Grid width W.
-
-        Returns:
-            Formatted parameter string.
-        """
         points = size * size
         return (f"W = {size:,} ({points:,} points), max_iter = "
                 f"{MANDELBROT_MAX_ITER}")
 
     def validate_params(self, params: Dict[str, int]) -> None:
-        """Reject a configuration whose max_iter this build cannot honour.
-
-        ``max_iter`` is fixed rather than calibrated, so a stored value that
-        disagrees with the constant would silently benchmark something other
-        than what ``config.json`` claims.
-
-        Args:
-            params: Stored parameters.
-
-        Raises:
-            ValueError: If the stored ``max_iter`` is not the fixed constant.
-        """
+        # max_iter is fixed rather than calibrated, so a stored value that
+        # disagrees with the constant would silently benchmark something
+        # other than what config.json claims.
         stored = int(params.get("max_iter", MANDELBROT_MAX_ITER))
         if stored != MANDELBROT_MAX_ITER:
             raise ValueError(
@@ -500,18 +278,9 @@ class MandelbrotWorkload(Workload):
     def anchor(self, size: int) -> Optional[Anchor]:
         """Anchor on the committed golden value for the pinned small case.
 
-        There is no published table for this quantity, so the repository pins a
-        small reference case instead. It is always checked, regardless of the
+        There is no published table for this quantity, so the repository pins
+        a small reference case instead. Always checked, regardless of the
         calibrated size, and always outside the timed section.
-
-        Args:
-            size: The configured grid width (unused; the anchor is fixed).
-
-        Returns:
-            The golden-value anchor.
-
-        Raises:
-            KeyError: If the golden file lacks the Mandelbrot entry.
         """
         golden = load_golden_values()["mandelbrot"]
         width = int(golden["width"])
@@ -531,17 +300,7 @@ WORKLOADS: List[Workload] = [PrimesWorkload(), MandelbrotWorkload()]
 
 
 def workload_by_key(key: str) -> Workload:
-    """Look up a workload by its identifier.
-
-    Args:
-        key: The workload key.
-
-    Returns:
-        The matching workload.
-
-    Raises:
-        KeyError: If no workload has that key.
-    """
+    """Look up a workload by its identifier, raising ``KeyError`` if unknown."""
     for workload in WORKLOADS:
         if workload.key == key:
             return workload
