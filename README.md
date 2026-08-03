@@ -14,6 +14,18 @@ SIMD intrinsics), algorithmic improvement (no sieve, no escape-time shortcuts),
 I/O, allocation, or library overhead. The only variable is whether the loop is
 interpreted or compiled.
 
+## Table of contents
+
+- [Results](#results)
+- [Prerequisites](#prerequisites)
+- [Setup and build](#setup-and-build)
+- [Methodology](#methodology)
+- [How to verify this independently](#how-to-verify-this-independently)
+- [Why the two numbers differ](#why-the-two-numbers-differ)
+- [How to read these numbers](#how-to-read-these-numbers)
+- [Repository layout](#repository-layout)
+- [Constraints honoured](#constraints-honoured)
+
 ## Results
 
 Measured on a **Dell Latitude E5440 — Intel Core i3-4010U @ 1.70 GHz** (Haswell
@@ -23,27 +35,31 @@ phase reported a run-to-run spread of 1.08× or better.
 
 | Workload | Bound by | Parameters | Pure Python (median) | Native (median) | Speedup |
 |---|---|---|---|---|---|
-| Prime counting | division-bound | N = 3,516,000 | **37.873 s** | **1.751 s** | **21.6×** |
-| Mandelbrot | compute-bound | W = 2,360 (5,569,600 points), max_iter = 100 | **43.702 s** | **1.212 s** | **36.0×** |
+| Prime counting | division-bound | N = 3,800,000 | **37.868 s** | **1.872 s** | **20.2×** |
+| Mandelbrot | compute-bound | W = 2,410 (5,808,100 points), max_iter = 100 | **40.454 s** | **1.249 s** | **32.4×** |
 
-Both results were verified before timing: prime counting returned 251,207 from
+Both results were verified before timing: prime counting returned 269,987 from
 both implementations and reproduced π(10⁶) = 78,498; Mandelbrot returned
-162,634,018 from both implementations and reproduced the committed golden value
+169,612,822 from both implementations and reproduced the committed golden value
 116,006. The two figures differ for a concrete reason — see
 [Why the two numbers differ](#why-the-two-numbers-differ).
 
-Full raw data, including every repetition and the machine metadata, is in
-[`results/results.json`](results/results.json); a summary table is in
-[`results/results.md`](results/results.md).
+Full raw data, including every repetition and the machine metadata, is written
+to `results/results.json` by `make bench`; a summary table goes to
+`results/results.md`. Neither is committed (both are machine-specific and
+gitignored) — run `make bench` yourself to generate them.
 
-On measurement variance: an earlier session measured the prime-counting
-workload at the same N on a machine that had a browser and an editor running
-(1-minute load average ≈ 5.0), and got 24.7× — the harness flagged that run as
-noisy, with a 1.14× spread on the Python side. The run reported above is the
-quiet one. Both sides get faster on an idle machine, but the interpreted side
-gains more, which moves the ratio by a few units. Treat these numbers as
-"roughly 20× and roughly 35× on this hardware", and re-run `make bench` yourself
-rather than trusting the third significant figure.
+On measurement variance: this repository's own verification run demonstrates
+the effect directly. With a browser and an editor running (1-minute load
+average 2.2–3.0), the same machine and the same calibrated sizes gave 23.3× for
+prime counting and 38.2× for Mandelbrot — the harness flagged the Python-side
+spreads as noisy (1.28× and 1.48×). Closing those applications and re-running
+on an idle machine (load average 0.33) produced the 20.2× and 32.4× reported
+above, with every phase at 1.03× spread or better. Both sides get faster on an
+idle machine, but the interpreted side gains more, which moves the ratio by
+several units. Treat these numbers as "roughly 20× and roughly 32× on this
+hardware", and re-run `make bench` yourself rather than trusting the third
+significant figure.
 
 ## Prerequisites
 
@@ -193,8 +209,8 @@ interference, never sped up), least-squares fits the growth exponent in log-log
 space, and extrapolates. It then **verifies its own answer by measuring once at
 full size** and correcting if the result misses the window: the exponent is only
 locally constant and drifts upward with N, so a pure extrapolation across a
-decade reads 10–20% low. On this machine it fitted 1.471, guessed 3,107,000,
-measured 35.97 s, refit to 1.348 and confirmed 42.55 s at 3,516,000. Finally, if
+decade reads 10–20% low. On this machine it fitted 1.478, guessed 3,477,000,
+measured 37.55 s, refit to 1.394 and confirmed 43.19 s at 3,800,000. Finally, if
 a value from the π(x) table is within 20% of the chosen N, it snaps to that
 value so the answer stays externally checkable. The result is written to
 [`config.json`](config.json).
@@ -203,18 +219,20 @@ The same calibrator handles both workloads and stores one entry per workload,
 each with its own growth exponent: N^1.5 for prime counting, W² for Mandelbrot
 (total work is proportional to the number of grid points at a fixed `max_iter`,
 so only W is scaled). Mandelbrot calibration on this machine fitted an exponent
-of 1.968, extrapolated W = 2,360, and confirmed 44.08 s there on the first
+of 2.012, extrapolated W = 2,410, and confirmed 44.98 s there on the first
 verification round. `make bench` calibrates only the workloads a machine does
-not already have configured, so adding the second workload did **not** trigger
-re-calibration of the first — the prime-counting N is the same 3,516,000 it was
-before, migrated forward from the old single-workload config layout.
+not already have configured, so recalibration is opt-in. The migration path in
+`load_existing_config` exists for exactly this: upgrading an old single-workload
+`config.json` carries its already-verified N forward instead of silently
+re-calibrating it. On a fresh clone, as measured here, both workloads are
+calibrated together from scratch.
 
 ## How to verify this independently
 
 1. **Check the prime counts against a published source.** The harness asserts
    against known values of π(x): π(10⁶) = 78,498, π(2×10⁶) = 148,933,
    π(5×10⁶) = 348,513, π(10⁷) = 664,579. When calibration lands on an N that is
-   not in that table (as it did here — 3,516,000 is 30% away from the nearest
+   not in that table (as it did here — 3,800,000 is 32% away from the nearest
    entry, outside the 20% snap tolerance), the harness runs an additional
    **untimed anchor check** at π(10⁶) and requires both implementations to
    reproduce 78,498.
@@ -247,20 +265,20 @@ before, migrated forward from the old single-workload config layout.
 ## Why the two numbers differ
 
 Same machine, same harness, same methodology, same 40–45 s Python baseline —
-and yet prime counting gives 21.6× while Mandelbrot gives 36.0×. The difference
+and yet prime counting gives 20.2× while Mandelbrot gives 32.4×. The difference
 is not noise, and it is the most useful thing in this repository.
 
 Both workloads report their own iteration counts, so the comparison can be made
 per inner-loop iteration rather than in aggregate. At the benchmarked sizes,
-prime counting executes 197,893,565 trial-division iterations and Mandelbrot
-executes 162,634,018 escape iterations (the latter is literally the value the
+prime counting executes 220,851,475 trial-division iterations and Mandelbrot
+executes 169,612,822 escape iterations (the latter is literally the value the
 workload returns; the former was counted once with an instrumented copy of the
 same loop). Dividing the measured medians by those counts, at 1.696 GHz:
 
 | Workload | Python per iteration | Native per iteration | Ratio |
 |---|---|---|---|
-| Prime counting | 191.4 ns (~325 cycles) | 8.85 ns (~15.0 cycles) | 21.6× |
-| Mandelbrot | 268.7 ns (~456 cycles) | 7.45 ns (~12.6 cycles) | 36.1× |
+| Prime counting | 171.5 ns (~290.8 cycles) | 8.48 ns (~14.4 cycles) | 20.2× |
+| Mandelbrot | 238.5 ns (~404.6 cycles) | 7.37 ns (~12.5 cycles) | 32.4× |
 
 Two things stand out, and together they explain the gap.
 
@@ -269,14 +287,14 @@ Two things stand out, and together they explain the gap.
 pipelined the way multiplies and adds are. Every iteration of `is_prime`
 performs one, and *both* implementations perform exactly the same number of
 them — that is what "line-for-line transliteration" means. That shows up in the
-native column above: ~15 cycles per iteration, where the surrounding work
+native column above: ~14 cycles per iteration, where the surrounding work
 (compare, add 2, branch) would run in a cycle or two on its own. The divide is
 the dominant term, and it is a floor neither side can get under — the Rust
 version still waits on it. The ratio is therefore roughly
 `(interpreter overhead + divide) / (divide)`, and a large, irreducible
 denominator compresses it. As an order-of-magnitude counterfactual: if the
 divide were free for both sides, the same measurements would imply a ratio in
-the hundreds rather than 21.6×. Compiled code cannot pull far ahead of an
+the hundreds rather than 20.2×. Compiled code cannot pull far ahead of an
 expensive primitive it also has to wait on. The disassembly confirms the
 primitive is really there — the harness finds hardware integer division
 instructions in the compiled trial-division kernel, recorded under
@@ -285,14 +303,14 @@ instructions in the compiled trial-division kernel, recorded under
 **Mandelbrot's inner loop is cheap for the CPU and expensive for the
 interpreter.** Each iteration is a handful of double-precision multiplies, adds
 and subtracts — a few cycles each, fully pipelined, no microcode. Natively that
-comes to ~12.6 cycles per iteration, essentially the latency of the dependency
+comes to ~12.5 cycles per iteration, essentially the latency of the dependency
 chain in `z ← z² + c` and nothing more; there is no expensive primitive hiding
 in it. The Python side, meanwhile, pays *more* per iteration here than it does
-for trial division (~456 cycles vs ~325), because the loop body is a larger
+for trial division (~405 cycles vs ~291), because the loop body is a larger
 number of interpreted operations: every one of those multiplies and adds costs
 a bytecode dispatch, an unbox, a fresh heap-allocated float, and a refcount
 update. So the numerator grows while the denominator stays small, and the ratio
-opens up. The interpreter is spending roughly 456 cycles per iteration to
+opens up. The interpreter is spending roughly 405 cycles per iteration to
 perform about a dozen cycles' worth of actual floating-point work.
 
 Put the two together and the pattern is general: the speedup from removing
@@ -315,13 +333,13 @@ on this build:
 The reason is structural: the escape loop breaks on a data-dependent condition
 (`|z|² > 4.0`), and each grid point runs a different number of iterations, so
 there is no fixed-trip-count loop for LLVM to widen without a restructuring it
-will not perform on its own. **The 36.0× figure is therefore interpreter-overhead
+will not perform on its own. **The 32.4× figure is therefore interpreter-overhead
 removal plus ordinary scalar compiled-code efficiency — it does not include
 SIMD.** If you build this on a machine with AVX enabled via
 `-C target-cpu=native`, or restructure the kernel into branch-free fixed-width
 blocks, vectorization may well contribute; the harness re-runs this check on
 every run and will report `auto-vectorized? YES` with an instruction count if it
-ever does. Do not carry the 36.0× figure to a machine with different build flags
+ever does. Do not carry the 32.4× figure to a machine with different build flags
 without re-reading that line.
 
 **Code already vectorized through NumPy or similar will see far smaller gains
@@ -350,7 +368,7 @@ These are synthetic microbenchmarks of tight scalar loops. They sit close to the
 arithmetic in a small loop with no allocation, no I/O and no library calls is
 the case that favours compiled code most. The two workloads bracket that upper
 bound from either side: one where the interpreted operation wraps an expensive
-hardware primitive (21.6×), one where it wraps a cheap one (36.0×).
+hardware primitive (20.2×), one where it wraps a cheap one (32.4×).
 
 Real application code typically sees smaller gains. Actual workloads mix in I/O,
 memory-bound access patterns, object allocation, and calls into libraries that
@@ -365,7 +383,7 @@ well-tuned C and BLAS, not against the interpreter.
 
 The honest general claim this artifact supports is narrow and specific:
 **pure-Python scalar loops carry interpreter overhead in this order of
-magnitude — roughly 20× to 36× on this hardware, depending on how expensive the
+magnitude — roughly 20× to 32× on this hardware, depending on how expensive the
 wrapped operation is — and moving that specific loop to compiled code removes
 it.** It does not support any claim about how much faster a whole application
 becomes.
@@ -396,7 +414,8 @@ attached, as the table above does.
 ├── Makefile              # make setup / make bench
 ├── requirements.txt      # maturin only; the benchmark itself is stdlib-only
 ├── results/              # gitignored except .gitkeep
-└── README.md
+├── README.md
+└── LICENSE               # MIT
 ```
 
 The Python module built from `native_impl/` is imported as **`native_primes`**,

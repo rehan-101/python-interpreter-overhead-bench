@@ -2,7 +2,7 @@
 name = "native_primes"
 version = "0.1.0"
 edition = "2021"
-description = "Trial-division prime counter as a native Python extension (PyO3)"
+description = "Native (PyO3) kernels for the prime-counting and Mandelbrot benchmark workloads"
 license = "MIT"
 publish = false
 

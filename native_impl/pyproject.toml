@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "native_primes"
 version = "0.1.0"
-description = "Trial-division prime counter as a native Python extension (Rust + PyO3)"
+description = "Native (Rust + PyO3) kernels for the prime-counting and Mandelbrot benchmark workloads"
 requires-python = ">=3.9"
 classifiers = [
     "Programming Language :: Rust",
